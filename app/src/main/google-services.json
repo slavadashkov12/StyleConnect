@@ -1,0 +1,47 @@
+{
+  "project_info": {
+    "project_number": "1083030072374",
+    "project_id": "styleconnect-7f91c",
+    "storage_bucket": "styleconnect-7f91c.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1083030072374:android:f0f296ef54f06e18f2fc97",
+        "android_client_info": {
+          "package_name": "com.styleconnect.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "1083030072374-g6rmu8mmkuft2ce54krji2smigg8fqff.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.styleconnect.app",
+            "certificate_hash": "13d787de8e6e201f79a4c0b757e8c004a14d62f9"
+          }
+        },
+        {
+          "client_id": "1083030072374-jsae0u0cc8f0i8i98q7ms5mkj2l1mrk5.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAnZTz6WxKRXHOFlpPxPto9ZC_JpocZs8A"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "1083030072374-jsae0u0cc8f0i8i98q7ms5mkj2l1mrk5.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
