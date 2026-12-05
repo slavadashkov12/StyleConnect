@@ -7,10 +7,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.google.firebase.FirebaseNetworkException
 import com.google.firebase.FirebaseTooManyRequestsException
-import com.google.firebase.auth.ActionCodeSettings
-import com.google.firebase.auth.FirebaseAuthActionCodeException
 import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
+import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
@@ -21,9 +19,7 @@ import javax.crypto.spec.SecretKeySpec
 
 enum class Step { LOADING, SIGNED_OUT, PROFILE, READY }
 
-private const val DOMAIN = "styleconnect-7f91c.firebaseapp.com"
-
-data class Person(val uid: String, val name: String, val handle: String, val key: String, val keyChanged: Boolean)
+data class Person(val uid: String, val name: String, val handle: String, val key: String, val keyChanged: Boolean, val bio: String = "")
 
 /** status: pending, sent, delivered or read */
 data class Message(val id: String, val text: String, val mine: Boolean, val time: Long, val status: String)
@@ -46,15 +42,10 @@ object Repo {
     private val listeners = HashMap<String, List<ListenerRegistration>>()
     private val raw = HashMap<String, List<DocumentSnapshot>>()
 
-    private val login get() = app.getSharedPreferences("login", Context.MODE_PRIVATE)
-    /** The address a sign-in letter was sent to, empty when none is awaited. */
-    var waiting by mutableStateOf("")
-
     fun start(context: Context) {
         if (::app.isInitialized) return
         app = context.applicationContext
         auth.setLanguageCode("ru")
-        waiting = login.getString("email", "").orEmpty()
         check()
     }
 
@@ -62,9 +53,7 @@ object Repo {
         busy = false
         info = when (e) {
             is FirebaseNetworkException -> "Нет связи с сервером. Проверьте интернет"
-            is FirebaseTooManyRequestsException -> "Лимит писем исчерпан. Попробуйте завтра"
-            is FirebaseAuthInvalidCredentialsException -> "Неверная почта или ссылка"
-            is FirebaseAuthActionCodeException -> "Ссылка устарела или уже использована. Запросите новую"
+            is FirebaseTooManyRequestsException -> "Слишком много попыток. Попробуйте позже"
             else -> "Ошибка: " + e.localizedMessage
         }
     }
@@ -84,56 +73,47 @@ object Repo {
 
     fun retry() { info = ""; check() }
 
-    fun sendLink(email: String) {
-        val address = email.trim()
+    fun signInWithGoogle(idToken: String) {
         busy = true; info = ""
-        val settings = ActionCodeSettings.newBuilder()
-            .setUrl("https://$DOMAIN/")
-            .setHandleCodeInApp(true)
-            .setAndroidPackageName(app.packageName, true, null)
-            .build()
-        auth.sendSignInLinkToEmail(address, settings)
-            .addOnSuccessListener {
-                busy = false
-                login.edit().putString("email", address).apply()
-                waiting = address
-            }
+        auth.signInWithCredential(GoogleAuthProvider.getCredential(idToken, null))
+            .addOnSuccessListener { busy = false; check() }
             .addOnFailureListener { fail(it) }
     }
 
-    fun changeEmail() {
-        login.edit().remove("email").apply()
-        waiting = ""; info = ""
-    }
-
-    /** The link comes from tapping it in the letter or from pasting it by hand. */
-    fun openLink(link: String) {
-        val url = link.trim()
-        if (auth.currentUser != null) return
-        if (!auth.isSignInWithEmailLink(url)) { info = "Это не ссылка для входа"; return }
-        if (waiting.isEmpty()) { info = "Сначала запросите письмо на этом телефоне"; return }
-        busy = true; info = ""
-        auth.signInWithEmailLink(waiting, url)
-            .addOnSuccessListener { busy = false; changeEmail(); check() }
-            .addOnFailureListener { fail(it) }
-    }
-
-    fun createProfile(invite: String, name: String, handle: String) {
+    fun createProfile(name: String, handle: String) {
         val uid = auth.currentUser?.uid ?: return
-        val code = invite.trim()
-        val login = handle.trim().removePrefix("@").lowercase()
-        if (code.isEmpty() || code.contains("/") || name.isBlank()) { info = "Заполните приглашение и имя"; return }
-        if (!login.matches(Regex("[a-z0-9_]{3,20}"))) { info = "@имя: 3–20 латинских букв, цифр или _"; return }
+        val nick = handle.trim().removePrefix("@").lowercase()
+        if (name.isBlank()) { info = "Введите имя"; return }
+        if (!nick.matches(Regex("[a-z0-9_]{3,20}"))) { info = "@имя: 3–20 латинских букв, цифр или _"; return }
         busy = true; info = ""
         val key = KeyVault(app, uid).publicKey
         val batch = db.batch()
-        batch.update(db.collection("invites").document(code), "usedBy", uid)
         batch.set(db.collection("users").document(uid),
-            mapOf("name" to name.trim().take(60), "handle" to login, "key" to key, "invite" to code))
-        batch.set(db.collection("handles").document(login), mapOf("uid" to uid))
+            mapOf("name" to name.trim().take(60), "handle" to nick, "key" to key, "bio" to ""))
+        batch.set(db.collection("handles").document(nick), mapOf("uid" to uid))
         batch.commit()
             .addOnSuccessListener { check() }
-            .addOnFailureListener { busy = false; info = "Не получилось: приглашение неверно или использовано, либо @имя занято" }
+            .addOnFailureListener { busy = false; info = "Это @имя занято или нет доступа" }
+    }
+
+    fun updateProfile(name: String, handle: String, bio: String) {
+        val old = me ?: return
+        val nick = handle.trim().removePrefix("@").lowercase()
+        if (name.isBlank()) { info = "Введите имя"; return }
+        if (!nick.matches(Regex("[a-z0-9_]{3,20}"))) { info = "@имя: 3–20 латинских букв, цифр или _"; return }
+        busy = true; info = ""
+        val newName = name.trim().take(60)
+        val newBio = bio.trim().take(140)
+        val batch = db.batch()
+        batch.update(db.collection("users").document(old.uid),
+            mapOf<String, Any>("name" to newName, "handle" to nick, "bio" to newBio))
+        if (nick != old.handle) {
+            batch.delete(db.collection("handles").document(old.handle))
+            batch.set(db.collection("handles").document(nick), mapOf("uid" to old.uid))
+        }
+        batch.commit()
+            .addOnSuccessListener { busy = false; me = old.copy(name = newName, handle = nick, bio = newBio); info = "Сохранено" }
+            .addOnFailureListener { busy = false; info = "Не сохранено: @имя занято или нет доступа" }
     }
 
     private fun enter(uid: String, doc: DocumentSnapshot) {
@@ -141,7 +121,7 @@ object Repo {
         vault = keys
         // After a reinstall the phone has a new key; older messages stay unreadable.
         if (doc.getString("key") != keys.publicKey) doc.reference.update("key", keys.publicKey)
-        me = Person(uid, doc.getString("name").orEmpty(), doc.getString("handle").orEmpty(), keys.publicKey, false)
+        me = Person(uid, doc.getString("name").orEmpty(), doc.getString("handle").orEmpty(), keys.publicKey, false, doc.getString("bio").orEmpty())
         step = Step.READY
         chatList = db.collection("chats").whereArrayContains("members", uid).addSnapshotListener { snap, error ->
             if (error != null) info = "Нет доступа к чатам: " + error.code
@@ -165,7 +145,7 @@ object Repo {
             val first = known.getString(other, null)
             if (first == null) known.edit().putString(other, key).apply()
             people[other] = Person(other, doc.getString("name").orEmpty(), doc.getString("handle").orEmpty(), key,
-                first != null && first != key)
+                first != null && first != key, doc.getString("bio").orEmpty())
             decrypt(other)
         }
         val list = db.collection("chats").document(chat).collection("messages").orderBy("time").limitToLast(100)

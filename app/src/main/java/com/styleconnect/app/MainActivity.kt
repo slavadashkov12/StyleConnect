@@ -1,11 +1,21 @@
 package com.styleconnect.app
 
-import android.content.Intent
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialException
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import kotlinx.coroutines.launch
+import java.security.MessageDigest
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.isSystemInDarkTheme
@@ -54,13 +64,13 @@ private fun clock(time: Long) = SimpleDateFormat("HH:mm", Locale("ru")).format(D
 
 class MainActivity : ComponentActivity() {
     private var open by mutableStateOf<String?>(null)
+    private var tab by mutableStateOf(0)
     private var inForeground by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         Repo.start(this)
-        link(intent)
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -75,19 +85,12 @@ class MainActivity : ComponentActivity() {
                         }
                         Step.SIGNED_OUT -> Login()
                         Step.PROFILE -> Profile()
-                        Step.READY -> if (chat == null) Chats() else Chat(chat)
+                        Step.READY -> Home(chat)
                     }
                 }
             }
         }
     }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        link(intent)
-    }
-
-    private fun link(intent: Intent) { intent.data?.let { Repo.openLink(it.toString()) } }
 
     override fun onStart() { super.onStart(); inForeground = true }
     override fun onStop() { inForeground = false; super.onStop() }
@@ -133,42 +136,127 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun Login() {
-        var started by remember { mutableStateOf(false) }
-        var email by remember { mutableStateOf("") }
-        var link by remember { mutableStateOf("") }
-        when {
-            Repo.waiting.isNotEmpty() -> Page("Проверьте почту",
-                Repo.waiting) {
-                Field(link, { link = it }, "Ссылка из письма")
-                Main("Войти по ссылке", link.isNotBlank()) { Repo.openLink(link) }
-                TextButton(onClick = { Repo.changeEmail() }) { Text("Изменить почту") }
-                Text(Repo.info, textAlign = TextAlign.Center)
+        val scope = rememberCoroutineScope()
+        var failed by remember { mutableStateOf(false) }
+        var loading by remember { mutableStateOf(false) }
+        Page("StyleConnect", "") {
+            Main("Войти через Google", !loading) {
+                loading = true; failed = false; Repo.info = ""
+                scope.launch {
+                    try {
+                        val id = resources.getIdentifier("default_web_client_id", "string", packageName)
+                        if (id == 0) {
+                            Repo.info = "Обновите google-services.json"
+                            failed = true
+                        } else {
+                            val request = GetCredentialRequest.Builder()
+                                .addCredentialOption(GetSignInWithGoogleOption.Builder(getString(id)).build())
+                                .build()
+                            val result = CredentialManager.create(this@MainActivity)
+                                .getCredential(this@MainActivity, request).credential
+                            if (result is CustomCredential &&
+                                result.type == GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+                                Repo.signInWithGoogle(GoogleIdTokenCredential.createFrom(result.data).idToken)
+                            } else Repo.info = "Не удалось получить аккаунт Google"
+                        }
+                    } catch (e: GetCredentialException) {
+                        Repo.info = "Вход не выполнен: " + e.message
+                        failed = true
+                    } catch (e: Exception) {
+                        Repo.info = "Ошибка: " + e.message
+                        failed = true
+                    } finally {
+                        loading = false
+                    }
+                }
             }
-            started -> Page("Ваша почта", "") {
-                Field(email, { email = it }, "Почта", KeyboardType.Email)
-                Main("Получить ссылку", email.contains("@")) { Repo.sendLink(email) }
-                Text(Repo.info, textAlign = TextAlign.Center)
+            if (Repo.info.isNotEmpty()) Text(Repo.info, textAlign = TextAlign.Center)
+            if (failed) SelectionContainer {
+                Text("SHA-1: " + fingerprint(), fontSize = 12.sp, textAlign = TextAlign.Center,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
-            else -> Page("StyleConnect", "") {
-                Main("Начать", true) { started = true }
+        }
+    }
+
+    /** SHA-1 of the signing certificate, needed in Firebase project settings. */
+    private fun fingerprint(): String {
+        if (Build.VERSION.SDK_INT < 28) return "недоступно на этой версии Android"
+        val cert = packageManager.getPackageInfo(packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            .signingInfo?.apkContentsSigners?.firstOrNull() ?: return "не найден"
+        return MessageDigest.getInstance("SHA-1").digest(cert.toByteArray()).joinToString(":") { "%02X".format(it) }
+    }
+
+    @Composable
+    private fun Profile() {
+        var name by remember { mutableStateOf("") }
+        var handle by remember { mutableStateOf("") }
+        Page("Ваш профиль", "") {
+            Field(name, { name = it }, "Имя")
+            Field(handle, { handle = it }, "@имя")
+            Main("Готово", name.isNotBlank() && handle.isNotBlank()) { Repo.createProfile(name, handle) }
+            TextButton(onClick = { Repo.signOut() }) { Text("Выйти") }
+            Text(Repo.info, textAlign = TextAlign.Center)
+        }
+    }
+
+    @Composable
+    private fun Home(chat: String?) {
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            if (maxWidth >= 700.dp) {
+                Row(Modifier.fillMaxSize()) {
+                    Box(Modifier.width(340.dp).fillMaxHeight()) { Tabs() }
+                    VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    Box(Modifier.weight(1f).fillMaxHeight()) {
+                        if (chat != null) Chat(chat)
+                        else Box(Modifier.fillMaxSize(), Alignment.Center) {
+                            Text("Выберите чат", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                }
+            } else {
+                if (chat != null) Chat(chat) else Tabs()
             }
         }
     }
 
     @Composable
-    private fun Profile() {
-        var invite by remember { mutableStateOf("") }
-        var name by remember { mutableStateOf("") }
-        var handle by remember { mutableStateOf("") }
-        Page("Ваш профиль", "") {
-            Field(invite, { invite = it }, "Код приглашения")
-            Field(name, { name = it }, "Имя")
-            Field(handle, { handle = it }, "@имя")
-            Main("Готово", invite.isNotBlank() && name.isNotBlank() && handle.isNotBlank()) {
-                Repo.createProfile(invite, name, handle)
+    private fun Tabs() {
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1f)) { if (tab == 0) Chats() else Settings() }
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
+                NavigationBarItem(selected = tab == 0, onClick = { tab = 0; Repo.info = "" },
+                    icon = { Text("💬", fontSize = 20.sp) }, label = { Text("Чаты") })
+                NavigationBarItem(selected = tab == 1, onClick = { tab = 1; Repo.info = "" },
+                    icon = { Text("👤", fontSize = 20.sp) }, label = { Text("Профиль") })
             }
-            TextButton(onClick = { Repo.signOut() }) { Text("Выйти") }
-            Text(Repo.info, textAlign = TextAlign.Center)
+        }
+    }
+
+    @Composable
+    private fun Settings() {
+        val me = Repo.me ?: return
+        var name by remember(me) { mutableStateOf(me.name) }
+        var handle by remember(me) { mutableStateOf(me.handle) }
+        var bio by remember(me) { mutableStateOf(me.bio) }
+        Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())) {
+            Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primary)
+                .statusBarsPadding().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                Avatar(me.name, 96)
+                Spacer(Modifier.height(12.dp))
+                Text(me.name, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                Text("@" + me.handle, color = Color.White.copy(alpha = 0.8f))
+            }
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally) {
+                Field(name, { name = it.take(60) }, "Имя")
+                Field(handle, { handle = it.take(21) }, "@имя")
+                Field(bio, { bio = it.take(140) }, "О себе")
+                Main("Сохранить", name.isNotBlank() && handle.isNotBlank()) { Repo.updateProfile(name, handle, bio) }
+                if (Repo.info.isNotEmpty()) Text(Repo.info, textAlign = TextAlign.Center)
+                TextButton(onClick = { tab = 0; open = null; Repo.signOut() }) {
+                    Text("Выйти", color = MaterialTheme.colorScheme.error)
+                }
+            }
         }
     }
 
@@ -200,7 +288,6 @@ class MainActivity : ComponentActivity() {
                     Text("StyleConnect", fontSize = 21.sp, fontWeight = FontWeight.Bold)
                     Text("@" + me.handle, fontSize = 13.sp, color = colors.onSurfaceVariant)
                 }
-                TextButton(onClick = { Repo.signOut() }) { Text("Выйти") }
             }
             Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Input(search, { search = it }, "Поиск по @имени", Modifier.weight(1f), 1)
@@ -209,7 +296,16 @@ class MainActivity : ComponentActivity() {
                 }) { Text("Найти") }
             }
             if (Repo.info.isNotEmpty()) Text(Repo.info, Modifier.padding(horizontal = 16.dp), color = colors.onSurfaceVariant)
-            LazyColumn(Modifier.weight(1f).navigationBarsPadding()) {
+            if (list.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp),
+                    modifier = Modifier.padding(32.dp)) {
+                    Box(Modifier.size(120.dp).background(colors.surfaceVariant, CircleShape), Alignment.Center) {
+                        Text("💬", fontSize = 52.sp)
+                    }
+                    Text("Тут пока ничего нет", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                    Text("Найдите друга по @имени", color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
+                }
+            } else LazyColumn(Modifier.weight(1f)) {
                 items(list, key = { it.uid }) { p ->
                     val history = Repo.messages[p.uid].orEmpty()
                     val last = history.lastOrNull()
