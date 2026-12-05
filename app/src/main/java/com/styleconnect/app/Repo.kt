@@ -91,7 +91,6 @@ object Repo {
             .setUrl("https://$DOMAIN/")
             .setHandleCodeInApp(true)
             .setAndroidPackageName(app.packageName, true, null)
-            .setLinkDomain(DOMAIN)
             .build()
         auth.sendSignInLinkToEmail(address, settings)
             .addOnSuccessListener {
