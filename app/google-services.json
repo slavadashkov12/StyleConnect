@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "1083030072374",
+    "project_id": "styleconnect-7f91c",
+    "storage_bucket": "styleconnect-7f91c.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:1083030072374:android:f0f296ef54f06e18f2fc97",
+        "android_client_info": {
+          "package_name": "com.styleconnect.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAnZTz6WxKRXHOFlpPxPto9ZC_JpocZs8A"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
