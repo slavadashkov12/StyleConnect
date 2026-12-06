@@ -2,6 +2,8 @@ package com.styleconnect.app
 
 import android.content.pm.PackageManager
 import android.os.Build
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.content.Intent
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -9,6 +11,10 @@ import android.os.Bundle
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import kotlinx.coroutines.Dispatchers
@@ -35,6 +41,7 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -86,6 +93,12 @@ private fun preview(m: Message) = when {
     else -> "📎 " + m.fname
 }
 
+private val bitmaps = object : android.util.LruCache<String, android.graphics.Bitmap>(24 * 1024 * 1024) {
+    override fun sizeOf(key: String, value: android.graphics.Bitmap) = value.byteCount
+}
+
+private fun square(url: String, px: Int) = url.replace("/upload/", "/upload/w_$px,h_$px,c_fill,g_auto/")
+
 private fun thumb(url: String) = url.replace("/upload/", "/upload/w_700,q_auto/")
 
 private fun day(time: Long) = SimpleDateFormat("d MMMM yyyy", Locale("ru")).format(Date(time))
@@ -94,6 +107,9 @@ private fun clock(time: Long) = SimpleDateFormat("HH:mm", Locale("ru")).format(D
 
 class MainActivity : ComponentActivity() {
     private var open by mutableStateOf<String?>(null)
+    private var viewer by mutableStateOf<String?>(null)
+    private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    private var profile by mutableStateOf<String?>(null)
     private var tab by mutableStateOf(0)
     private var inForeground by mutableStateOf(false)
 
@@ -101,10 +117,17 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         Repo.start(this)
+        if (Build.VERSION.SDK_INT >= 26) getSystemService(NotificationManager::class.java)
+            .createNotificationChannel(NotificationChannel("messages", "Сообщения", NotificationManager.IMPORTANCE_HIGH))
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        intent.getStringExtra("from")?.let { open = it }
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     val chat = open
+                    LaunchedEffect(chat, Repo.step) { if (chat != null && Repo.step == Step.READY) Repo.watch(chat) }
                     LaunchedEffect(inForeground, Repo.step) {
                         while (inForeground && Repo.step == Step.READY) { Repo.ping(); delay(60000) }
                     }
@@ -123,6 +146,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        intent.getStringExtra("from")?.let { open = it }
     }
 
     override fun onStart() { super.onStart(); inForeground = true }
@@ -249,6 +278,8 @@ class MainActivity : ComponentActivity() {
             } else {
                 if (chat != null) Chat(chat) else Tabs()
             }
+            profile?.let { UserProfile(it) }
+            viewer?.let { Viewer(it) }
         }
     }
 
@@ -266,18 +297,126 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun Viewer(url: String) {
+        val b = rememberBitmap(url.replace("/upload/", "/upload/w_1600,q_auto/"))
+        var scale by remember { mutableFloatStateOf(1f) }
+        var offset by remember { mutableStateOf(Offset.Zero) }
+        BackHandler { viewer = null }
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            if (b == null) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
+            else Image(b.asImageBitmap(), null,
+                Modifier.fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            scale = (scale * zoom).coerceIn(1f, 5f)
+                            offset = if (scale == 1f) Offset.Zero else offset + pan
+                        }
+                    }
+                    .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y),
+                contentScale = ContentScale.Fit)
+            TextButton(onClick = { viewer = null }, modifier = Modifier.align(Alignment.TopStart).statusBarsPadding()) {
+                Text("✕", color = Color.White, fontSize = 24.sp)
+            }
+        }
+    }
+
+    @Composable
+    private fun InfoRow(label: String, value: String, click: (() -> Unit)? = null) {
+        Column(Modifier.fillMaxWidth().then(if (click != null) Modifier.clickable { click() } else Modifier).padding(vertical = 4.dp)) {
+            Text(value, fontSize = 16.sp)
+            Text(label, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+
+    @Composable
+    private fun UserProfile(uid: String) {
+        val person = Repo.people[uid]
+        val colors = MaterialTheme.colorScheme
+        val clipboard = LocalClipboardManager.current
+        val myId = Repo.me?.uid
+        val iBlocked = Repo.me?.blocked?.contains(uid) == true
+        val now by produceState(System.currentTimeMillis()) { while (true) { delay(1000); value = System.currentTimeMillis() } }
+        val media = Repo.messages[uid].orEmpty().filter { it.url.isNotEmpty() }.asReversed()
+        BackHandler { profile = null }
+        Column(Modifier.fillMaxSize().background(colors.background).verticalScroll(rememberScrollState())) {
+            Column(Modifier.fillMaxWidth().background(colors.primary).statusBarsPadding().padding(bottom = 24.dp)) {
+                TextButton(onClick = { profile = null }) { Text("←", fontSize = 24.sp, color = Color.White) }
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Avatar(person?.name ?: "?", 110, url = person?.avatar.orEmpty())
+                    Spacer(Modifier.height(12.dp))
+                    Text(person?.name ?: "Загрузка…", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    if (person != null) {
+                        val status = when {
+                            uid == myId -> "Ваши заметки"
+                            person.seen > 0 && now - person.seen < 120000 -> "в сети"
+                            person.seen > 0 -> "был(а) " + (if (day(person.seen) == day(now)) "в " + clock(person.seen) else day(person.seen))
+                            else -> ""
+                        }
+                        if (status.isNotEmpty()) Text(status, color = Color.White.copy(alpha = 0.8f))
+                    }
+                }
+            }
+            if (person != null) Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (person.bio.isNotEmpty()) InfoRow("О себе", person.bio)
+                InfoRow("Имя пользователя (нажмите, чтобы скопировать)", "@" + person.handle) {
+                    clipboard.setText(AnnotatedString("@" + person.handle))
+                }
+                Main("Написать сообщение", true) { open = uid; profile = null }
+                if (uid != myId) OutlinedButton(onClick = { Repo.block(uid, !iBlocked) }, shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                    Text(if (iBlocked) "Разблокировать" else "Заблокировать", color = if (iBlocked) colors.primary else colors.error)
+                }
+                val photos = media.filter { it.image }
+                val files = media.filter { !it.image }
+                if (photos.isNotEmpty()) {
+                    Text("Фото: " + photos.size, fontWeight = FontWeight.SemiBold)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(photos, key = { it.id }) { m ->
+                            val b = rememberBitmap(square(m.url, 300))
+                            Box(Modifier.size(104.dp).clip(RoundedCornerShape(10.dp)).background(colors.surfaceVariant)
+                                .clickable { viewer = m.url }) {
+                                if (b != null) Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                            }
+                        }
+                    }
+                }
+                if (files.isNotEmpty()) {
+                    Text("Файлы: " + files.size, fontWeight = FontWeight.SemiBold)
+                    files.forEach { m ->
+                        Text("📎 " + m.fname, color = colors.primary, modifier = Modifier.fillMaxWidth()
+                            .clickable { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(m.url))) }.padding(vertical = 4.dp))
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
     private fun Settings() {
         val me = Repo.me ?: return
         var name by remember(me) { mutableStateOf(me.name) }
         var handle by remember(me) { mutableStateOf(me.handle) }
         var bio by remember(me) { mutableStateOf(me.bio) }
+        val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            if (uri != null) {
+                if (!Cloud.ready) Repo.info = "Загрузка фото пока не настроена"
+                else {
+                    Repo.info = "Загружаю…"
+                    Cloud.upload(this@MainActivity, uri) { r, err ->
+                        if (r == null || !r.image) Repo.info = err ?: "Выберите фото"
+                        else Repo.setAvatar(r.url)
+                    }
+                }
+            }
+        }
         Column(Modifier.fillMaxSize().imePadding().verticalScroll(rememberScrollState())) {
             Column(Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.primary)
                 .statusBarsPadding().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                Avatar(me.name, 96)
+                Box(Modifier.clip(CircleShape).clickable { picker.launch("image/*") }) { Avatar(me.name, 96, url = me.avatar) }
                 Spacer(Modifier.height(12.dp))
                 Text(me.name, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
                 Text("@" + me.handle, color = Color.White.copy(alpha = 0.8f))
+                TextButton(onClick = { picker.launch("image/*") }) { Text("Сменить фото", color = Color.White) }
             }
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
@@ -286,7 +425,7 @@ class MainActivity : ComponentActivity() {
                 Field(bio, { bio = it.take(140) }, "О себе")
                 Main("Сохранить", name.isNotBlank() && handle.isNotBlank()) { Repo.updateProfile(name, handle, bio) }
                 if (Repo.info.isNotEmpty()) Text(Repo.info, textAlign = TextAlign.Center)
-                TextButton(onClick = { tab = 0; open = null; Repo.signOut() }) {
+                TextButton(onClick = { tab = 0; open = null; profile = null; Repo.signOut() }) {
                     Text("Выйти", color = MaterialTheme.colorScheme.error)
                 }
             }
@@ -294,9 +433,24 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun Avatar(name: String, size: Int, color: Color = Color(AvatarColors[(name.hashCode() and 0x7fffffff) % AvatarColors.size])) {
-        Box(Modifier.size(size.dp).background(color, CircleShape), Alignment.Center) {
-            Text(name.take(1).uppercase(), color = Color.White,
+    private fun rememberBitmap(url: String): android.graphics.Bitmap? {
+        val bitmap by produceState<android.graphics.Bitmap?>(if (url.isEmpty()) null else bitmaps.get(url), url) {
+            if (value == null && url.isNotEmpty()) value = withContext(Dispatchers.IO) {
+                try {
+                    URL(url).openStream().use { BitmapFactory.decodeStream(it) }?.also { bitmaps.put(url, it) }
+                } catch (_: Exception) { null }
+            }
+        }
+        return bitmap
+    }
+
+    @Composable
+    private fun Avatar(name: String, size: Int, color: Color = Color(AvatarColors[(name.hashCode() and 0x7fffffff) % AvatarColors.size]),
+                       url: String = "") {
+        val bmp = rememberBitmap(if (url.isEmpty()) "" else square(url, size * 3))
+        Box(Modifier.size(size.dp).clip(CircleShape).background(color), Alignment.Center) {
+            if (bmp != null) Image(bmp.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+            else Text(name.take(1).uppercase(), color = Color.White,
                 fontSize = (size / 2.3f).sp, fontWeight = FontWeight.Bold)
         }
     }
@@ -351,7 +505,7 @@ class MainActivity : ComponentActivity() {
                     val unread = history.count { !it.mine && it.status != "read" }
                     Row(Modifier.fillMaxWidth().combinedClickable(onClick = { Repo.info = ""; open = p.uid }, onLongClick = { Repo.togglePin(p.uid) })
                         .padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Avatar(p.name, 54)
+                        Avatar(p.name, 54, url = p.avatar)
                         Column(Modifier.weight(1f).padding(start = 12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(p.name, Modifier.weight(1f), fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
@@ -406,7 +560,9 @@ class MainActivity : ComponentActivity() {
         Column(Modifier.fillMaxSize().background(wallpaper).imePadding()) {
             Bar {
                 TextButton(onClick = { open = null }) { Text("←", fontSize = 24.sp) }
-                Avatar(person?.name ?: "?", 42)
+                Row(Modifier.weight(1f).clickable(enabled = person != null) { profile = other },
+                    verticalAlignment = Alignment.CenterVertically) {
+                Avatar(person?.name ?: "?", 42, url = person?.avatar.orEmpty())
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                     Text(person?.name ?: "Загрузка…", fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -421,6 +577,7 @@ class MainActivity : ComponentActivity() {
                         }
                         Text(status, fontSize = 13.sp, color = if (typingNow || status == "в сети") colors.primary else colors.onSurfaceVariant)
                     }
+                }
                 }
                 if (person != null && other != myId) TextButton(onClick = { Repo.block(other, !iBlocked) }) {
                     Text(if (iBlocked) "Разблок." else "⛔")
@@ -526,16 +683,11 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun AttachedImage(url: String) {
-        val bitmap by produceState<android.graphics.Bitmap?>(null, url) {
-            value = withContext(Dispatchers.IO) {
-                try { URL(thumb(url)).openStream().use { BitmapFactory.decodeStream(it) } } catch (_: Exception) { null }
-            }
-        }
-        val b = bitmap
+        val b = rememberBitmap(thumb(url))
         if (b == null) Box(Modifier.size(200.dp, 140.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp)))
         else Image(b.asImageBitmap(), null,
             Modifier.widthIn(max = 260.dp).clip(RoundedCornerShape(12.dp))
-                .clickable { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) },
+                .clickable { viewer = url },
             contentScale = ContentScale.FillWidth)
     }
 

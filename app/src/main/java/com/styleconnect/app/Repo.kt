@@ -10,6 +10,7 @@ import com.google.firebase.FirebaseTooManyRequestsException
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
@@ -20,7 +21,8 @@ import javax.crypto.spec.SecretKeySpec
 enum class Step { LOADING, SIGNED_OUT, PROFILE, READY }
 
 data class Person(val uid: String, val name: String, val handle: String, val key: String, val keyChanged: Boolean, val bio: String = "",
-    val seen: Long = 0L, val blocked: List<String> = emptyList())
+    val seen: Long = 0L, val blocked: List<String> = emptyList(),
+    val avatar: String = "")
 
 /** status: pending, sent, delivered or read */
 data class Message(val id: String, val text: String, val mine: Boolean, val time: Long, val status: String,
@@ -130,9 +132,11 @@ object Repo {
         // After a reinstall the phone has a new key; older messages stay unreadable.
         if (doc.getString("key") != keys.publicKey) doc.reference.update("key", keys.publicKey)
         me = Person(uid, doc.getString("name").orEmpty(), doc.getString("handle").orEmpty(), keys.publicKey, false, doc.getString("bio").orEmpty(),
-            0L, (doc.get("blocked") as? List<*>).orEmpty().filterIsInstance<String>())
+            0L, (doc.get("blocked") as? List<*>).orEmpty().filterIsInstance<String>(),
+            doc.getString("avatar").orEmpty())
         step = Step.READY
         watch(uid)
+        registerPush()
         chatList = db.collection("chats").whereArrayContains("members", uid).addSnapshotListener { snap, error ->
             if (error != null) info = "Нет доступа к чатам: " + error.code
             snap?.documents?.forEach { chat ->
@@ -164,7 +168,8 @@ object Repo {
             people[other] = Person(other, if (self) "Избранное" else doc.getString("name").orEmpty(),
                 doc.getString("handle").orEmpty(), key, !self && first != null && first != key,
                 doc.getString("bio").orEmpty(), doc.getTimestamp("seen")?.toDate()?.time ?: 0L,
-                (doc.get("blocked") as? List<*>).orEmpty().filterIsInstance<String>())
+                (doc.get("blocked") as? List<*>).orEmpty().filterIsInstance<String>(),
+                doc.getString("avatar").orEmpty())
             decrypt(other)
         }
         val list = db.collection("chats").document(chat).collection("messages").orderBy("time").limitToLast(100)
@@ -188,11 +193,11 @@ object Repo {
         val key = key(other)
         val chat = chatId(other)
         val uid = me?.uid ?: return
-        messages[other] = raw[other].orEmpty().map { d ->
+        messages[other] = raw[other].orEmpty().mapNotNull { d ->
             val from = d.getString("from").orEmpty()
             val text = d.getString("text") ?: try {
                 E2E.open(key!!, d.getString("iv")!!, d.getString("data")!!, "$chat|$from|${d.id}")
-            } catch (_: Exception) { "🔒 Старое сообщение недоступно" }
+            } catch (_: Exception) { return@mapNotNull null }
             val time = d.getTimestamp("time", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.time ?: 0L
             val status = if (d.metadata.hasPendingWrites() && from == uid) "pending" else d.getString("status") ?: "sent"
             val reactions = (d.get("reactions") as? Map<*, *>)?.values?.joinToString(" ").orEmpty()
@@ -266,6 +271,26 @@ object Repo {
         me = m.copy(blocked = if (on) m.blocked + other else m.blocked - other)
     }
 
+    fun registerPush() {
+        val uid = me?.uid ?: return
+        FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
+            db.collection("users").document(uid).update("fcm", FieldValue.arrayUnion(token))
+        }
+    }
+
+    fun newToken(token: String) {
+        val uid = auth.currentUser?.uid ?: return
+        db.collection("users").document(uid).update("fcm", FieldValue.arrayUnion(token))
+    }
+
+    fun setAvatar(url: String) {
+        val m = me ?: return
+        db.collection("users").document(m.uid).update("avatar", url)
+            .addOnSuccessListener { info = "" }
+            .addOnFailureListener { fail(it) }
+        me = m.copy(avatar = url)
+    }
+
     fun togglePin(other: String) {
         pins = if (other in pins) pins - other else pins + other
         app.getSharedPreferences("pins", Context.MODE_PRIVATE).edit().putStringSet("ids", pins).apply()
@@ -321,6 +346,7 @@ object Repo {
         listeners.clear(); raw.clear(); people.clear(); messages.clear()
         typing.clear(); typingSeen.clear()
         me = null; vault = null; viewing = null; info = ""
+        FirebaseMessaging.getInstance().deleteToken()
         auth.signOut()
         step = Step.SIGNED_OUT
     }
