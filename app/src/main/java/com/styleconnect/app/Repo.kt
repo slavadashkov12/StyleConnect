@@ -44,6 +44,7 @@ object Repo {
     var pins by mutableStateOf(setOf<String>())
     var step by mutableStateOf(Step.LOADING)
     var info by mutableStateOf("")
+    var pushStatus by mutableStateOf("проверяю…")
     var busy by mutableStateOf(false)
     var me by mutableStateOf<Person?>(null)
     val people = mutableStateMapOf<String, Person>()
@@ -377,9 +378,14 @@ object Repo {
 
     fun registerPush() {
         val uid = me?.uid ?: return
-        FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
-            db.collection("users").document(uid).update("fcm", FieldValue.arrayUnion(token))
-        }
+        pushStatus = "получаю код…"
+        FirebaseMessaging.getInstance().token
+            .addOnSuccessListener { token ->
+                db.collection("users").document(uid).update("fcm", FieldValue.arrayUnion(token))
+                    .addOnSuccessListener { pushStatus = "включены" }
+                    .addOnFailureListener { pushStatus = "не удалось записать код: " + it.message }
+            }
+            .addOnFailureListener { pushStatus = "не удалось получить код: " + it.message }
     }
 
     fun newToken(token: String) {

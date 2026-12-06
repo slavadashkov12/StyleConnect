@@ -689,6 +689,8 @@ class MainActivity : ComponentActivity() {
                 Field(handle, { handle = it.take(21) }, "@имя")
                 Field(bio, { bio = it.take(140) }, "О себе")
                 Main("Сохранить", name.isNotBlank() && handle.isNotBlank()) { Repo.updateProfile(name, handle, bio) }
+                Text("🔔 Уведомления: " + Repo.pushStatus, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                TextButton(onClick = { Repo.registerPush() }) { Text("Включить уведомления заново") }
                 if (Repo.info.isNotEmpty()) Text(Repo.info, textAlign = TextAlign.Center)
                 TextButton(onClick = { tab = 0; open = null; profile = null; contacts = null; registered.clear(); Repo.signOut() }) {
                     Text("Выйти", color = MaterialTheme.colorScheme.error)
