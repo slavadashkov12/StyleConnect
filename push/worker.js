@@ -75,7 +75,7 @@ function bodyOf(m) {
 }
 
 async function notify(env, req) {
-  const sa = JSON.parse(env.SA_JSON), project = sa.project_id;
+  const sa = JSON.parse(env.SA_JSON || env.SA_json || env.sa_json), project = sa.project_id;
   const auth = req.headers.get("Authorization") || "";
   let uid;
   try { uid = await verifyIdToken(auth.replace(/^Bearer /, ""), project); } catch (e) { return reply(401, { error: "auth" }); }
@@ -127,7 +127,8 @@ export default {
     if (req.method === "OPTIONS") return new Response(null, { status: 204, headers: CORS });
     const url = new URL(req.url);
     if (url.pathname === "/notify" && req.method === "POST") {
-      try { return await notify(env, req); } catch (e) { return reply(500, { error: String(e.message || e).slice(0, 200) }); }
+      try { const r = await notify(env, req); console.log("notify", r.status); return r; }
+      catch (e) { console.log("notify error", String(e.message || e)); return reply(500, { error: String(e.message || e).slice(0, 200) }); }
     }
     return new Response("StyleConnect push OK", { headers: CORS });
   }
