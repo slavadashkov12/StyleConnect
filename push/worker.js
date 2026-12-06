@@ -97,19 +97,20 @@ async function notify(env, req) {
     to = ids.filter((x) => x !== uid);
   }
   const text = prefix + bodyOf(b);
-  let sent = 0;
+  let sent = 0, tokens = 0, errs = [];
   for (const rid of to) {
     const u = await getDoc(project, token, "users/" + rid);
     if (!u || (u.blocked || []).includes(uid)) continue;
     const dead = [];
     for (const t of u.fcm || []) {
+      tokens++;
       const r = await fetch(`https://fcm.googleapis.com/v1/projects/${project}/messages:send`, {
         method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
         body: JSON.stringify({ message: { token: t, notification: { title, body: text }, data: { from: isGroup ? chat : uid },
           android: { priority: "HIGH", notification: { channel_id: "messages" } } } })
       });
       if (r.ok) sent++;
-      else if (r.status === 404 || r.status === 400) dead.push(t);
+      else { errs.push(r.status + " " + (await r.text()).replace(/\s+/g, " ").slice(0, 160)); if (r.status === 404 || r.status === 400) dead.push(t); }
     }
     if (dead.length) {
       await fetch(`https://firestore.googleapis.com/v1/projects/${project}/databases/(default)/documents:commit`, {
@@ -119,7 +120,8 @@ async function notify(env, req) {
       });
     }
   }
-  return reply(200, { sent });
+  console.log("sent", sent, "tokens", tokens, errs.join(" | "));
+  return reply(200, { sent, tokens, errs: errs.slice(0, 2) });
 }
 
 export default {

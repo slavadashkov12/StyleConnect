@@ -266,7 +266,7 @@ $("menuBtn").onclick = (e) => {
   e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect();
   menuAt({ clientX: r.left, clientY: r.bottom + 4 }, [
     ["👤 Мой профиль", editProfile], ["👥 Новая группа", newGroup],
-    ["⭐ Избранное", () => openWith(me.uid)], ["ℹ️ Версия 1.2 · push " + (PUSH_URL.startsWith("http") ? "включён" : "выключен"), () => {}], ["⎋ Выйти", () => signOut(auth), true]]);
+    ["⭐ Избранное", () => openWith(me.uid)], ["ℹ️ Версия 1.3 · push " + (PUSH_URL.startsWith("http") ? "включён" : "выключен"), () => {}], ["⎋ Выйти", () => signOut(auth), true]]);
 };
 
 /* ---------- модальные окна ---------- */
@@ -490,7 +490,7 @@ async function pushNotify(c, f) { // просим бесплатный серв�
       body: JSON.stringify({ chat: c.id, group: c.group, kind: f.kind || "", text: f.text || "", fname: f.fname || "" }) });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) note("Push не отправлен: " + r.status + " " + (j.error || ""), 10000);
-    else if (!j.sent && !c.group && c.other !== me.uid) note("Push: получатель не зарегистрирован для уведомлений (пусть откроет новую версию на телефоне)", 10000);
+    else if (!j.sent && (c.group || c.other !== me.uid)) note(j.tokens ? "Push: Google отклонил отправку. " + (j.errs || []).join(" | ") : "Push: у получателя нет кода уведомлений (телефон не зарегистрирован)", 30000);
   } catch (e) { note("Push: нет связи с сервером (" + (e.message || e) + ")", 10000); }
 }
 async function sendText() {
