@@ -355,14 +355,26 @@ function openChat(id) {
   $("empty").classList.add("hidden"); ["head", "msgs"].forEach((x) => $(x).classList.remove("hidden"));
   $("app").classList.add("inchat"); $("msgs").innerHTML = "";
   renderList(); renderHead(); renderBar();
-  const c = cur();
-  offMsgs = onSnapshot(query(collection(db, c.path), orderBy("time"), limitToLast(100)), (s) => {
+  msgLimit = 100; subscribe(); $("text").focus();
+}
+let msgLimit = 100, anchor = null;
+function subscribe() {
+  const c = cur(); if (!c) return;
+  if (offMsgs) offMsgs();
+  offMsgs = onSnapshot(query(collection(db, c.path), orderBy("time"), limitToLast(msgLimit)), (s) => {
     if (current !== c.id) return;
     curDocs = s.docs.filter((d) => d.data().text !== undefined);
+    c.more = s.docs.length >= msgLimit;
     renderMsgs(); markRead();
   }, (e) => note("Нет доступа к сообщениям: " + e.code, 8000));
-  $("text").focus();
 }
+$("msgs").addEventListener("scroll", () => {
+  const box = $("msgs"), c = cur();
+  if (box.scrollTop < 60 && c?.more && !anchor) {
+    anchor = { h: box.scrollHeight, t: box.scrollTop }; c.more = false;
+    msgLimit += 100; subscribe();
+  }
+});
 
 function renderHead() {
   const c = cur(); if (!c) return;
@@ -404,6 +416,7 @@ const tick = (m) => m.status === "read" ? h("span", { class: "tk read" }, "✓�
 function renderMsgs() {
   const c = cur(), box = $("msgs");
   const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 120 || !box.children.length;
+  
   box.innerHTML = ""; let last = "";
   curDocs.forEach((d) => {
     const m = d.data(), t = ms(m.time), mine = m.from === me.uid;
@@ -428,7 +441,8 @@ function renderMsgs() {
     el.oncontextmenu = (e) => { e.preventDefault(); msgMenu(e, d); };
     box.append(el);
   });
-  if (stick) box.scrollTop = box.scrollHeight;
+  if (anchor) { box.scrollTop = box.scrollHeight - anchor.h + anchor.t; anchor = null; }
+  else if (stick) box.scrollTop = box.scrollHeight;
 }
 
 function msgMenu(e, d) {
