@@ -1,0 +1,29 @@
+name: Windows
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'desktop/**'
+      - '.github/workflows/windows.yml'
+
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      CSC_IDENTITY_AUTO_DISCOVERY: "false"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Install
+        run: npm install
+        working-directory: desktop
+      - name: Build exe
+        run: npx electron-builder --win --x64 --publish never
+        working-directory: desktop
+      - uses: actions/upload-artifact@v4
+        with:
+          name: StyleConnect-Windows
+          path: desktop/dist/StyleConnect-Setup.exe
