@@ -325,7 +325,7 @@ object Repo {
         val uid = me?.uid ?: return
         val data = fields + mapOf("from" to uid, "time" to FieldValue.serverTimestamp(), "status" to "sent")
         if (isGroup(other)) {
-            msgs(other).document().set(data).addOnFailureListener { fail(it) }
+            msgs(other).document().set(data).addOnSuccessListener { Notify.send(other, true, fields) }.addOnFailureListener { fail(it) }
             return
         }
         val chat = chatId(other)
@@ -333,7 +333,7 @@ object Repo {
         val batch = db.batch()
         batch.set(chatRef, mapOf("members" to chat.split("_"), "updated" to FieldValue.serverTimestamp()), SetOptions.merge())
         batch.set(chatRef.collection("messages").document(), data)
-        batch.commit().addOnFailureListener { fail(it) }
+        batch.commit().addOnSuccessListener { Notify.send(chat, false, fields) }.addOnFailureListener { fail(it) }
     }
 
     /** Works offline too: Firestore keeps the message and sends it later. */

@@ -7,3 +7,6 @@ export const firebaseConfig = {
   projectId: "styleconnect-7f91c",
   appId: "1:1083030072374:web:2a1b5b8654b801f4f2fc97"
 };
+
+// Адрес бесплатного сервера push-уведомлений (Cloudflare Worker), например https://styleconnect-push.ваше-имя.workers.dev
+export const PUSH_URL = "https://styleconnect.slavadashkov12.workers.dev";

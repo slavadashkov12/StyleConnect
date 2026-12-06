@@ -1,7 +1,7 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithCredential, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import { getFirestore, doc, getDoc, setDoc, addDoc, updateDoc, deleteDoc, writeBatch, collection, query, where, orderBy, limitToLast, onSnapshot, serverTimestamp, arrayUnion, arrayRemove, deleteField } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
-import { firebaseConfig } from "./config.js";
+import { firebaseConfig, PUSH_URL } from "./config.js";
 
 const CLOUD = "ziku1rzi", PRESET = "StyleConnect", SITE = "https://styleconnect-7f91c.web.app";
 const app = initializeApp(firebaseConfig);
@@ -476,11 +476,19 @@ $("editX").onclick = cancelEdit;
 async function post(fields) {
   const c = cur(); if (!c) return;
   const data = { ...fields, from: me.uid, time: serverTimestamp(), status: "sent" };
-  if (c.group) return addDoc(collection(db, c.path), data);
+  if (c.group) { const r = await addDoc(collection(db, c.path), data); pushNotify(c, fields); return r; }
   const b = writeBatch(db);
   b.set(doc(db, "chats", c.id), { members: c.id.split("_"), updated: serverTimestamp() }, { merge: true });
   b.set(doc(collection(db, c.path)), data);
-  return b.commit();
+  await b.commit(); pushNotify(c, fields);
+}
+async function pushNotify(c, f) { // просим бесплатный сервер уведомлений отправить push на телефон получателя
+  if (!PUSH_URL || PUSH_URL.startsWith("PUSH_")) return;
+  try {
+    const t = await auth.currentUser.getIdToken();
+    fetch(PUSH_URL.replace(/\/$/, "") + "/notify", { method: "POST", headers: { Authorization: "Bearer " + t, "Content-Type": "application/json" },
+      body: JSON.stringify({ chat: c.id, group: c.group, kind: f.kind || "", text: f.text || "", fname: f.fname || "" }) }).catch(() => {});
+  } catch (e) {}
 }
 async function sendText() {
   const t = $("text").value.trim(); if (!t) return;
