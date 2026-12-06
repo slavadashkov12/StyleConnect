@@ -1,5 +1,5 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
-import { getAuth, GoogleAuthProvider, signInWithPopup, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
+import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithCredential, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import { getFirestore, doc, getDoc, setDoc, addDoc, updateDoc, deleteDoc, writeBatch, collection, query, where, orderBy, limitToLast, onSnapshot, serverTimestamp, arrayUnion, arrayRemove, deleteField } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { firebaseConfig } from "./config.js";
 
@@ -50,9 +50,30 @@ const note = (t, ms2 = 4000) => { $("note").textContent = t; if (t) setTimeout((
 
 /* ---------- вход ---------- */
 $("google").onclick = async () => {
-  $("loginErr").textContent = "";
-  try { await signInWithPopup(auth, new GoogleAuthProvider()); }
-  catch (e) { $("loginErr").textContent = "Не удалось войти: " + (e.code || e.message); }
+  const err = $("loginErr"); err.textContent = "";
+  let n = null;
+  try { // в приложении для Windows вход идёт через обычный браузер
+    const r = await fetch("/auth/start");
+    if (r.ok && (r.headers.get("content-type") || "").includes("json")) n = (await r.json()).n;
+  } catch (e) {}
+  if (!n) {
+    try { await signInWithPopup(auth, new GoogleAuthProvider()); }
+    catch (e) { err.textContent = "Не удалось войти: " + (e.code || e.message); }
+    return;
+  }
+  window.open("/login.html?n=" + n);
+  err.textContent = "Завершите вход в открывшемся окне браузера…";
+  const t0 = Date.now();
+  const timer = setInterval(async () => {
+    if (Date.now() - t0 > 5 * 60 * 1000) { clearInterval(timer); err.textContent = "Время ожидания вышло, попробуйте ещё раз"; return; }
+    try {
+      const j = await (await fetch("/auth/poll?n=" + n)).json();
+      if (!j.token) return;
+      clearInterval(timer); err.textContent = "Входим…";
+      await signInWithCredential(auth, GoogleAuthProvider.credential(j.token.idToken, j.token.accessToken));
+      err.textContent = "";
+    } catch (e) { clearInterval(timer); err.textContent = "Не удалось войти: " + (e.code || e.message); }
+  }, 1500);
 };
 $("pOut").onclick = () => signOut(auth);
 

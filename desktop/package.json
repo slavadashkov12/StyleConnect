@@ -15,7 +15,7 @@
   "build": {
     "appId": "com.styleconnect.desktop",
     "productName": "StyleConnect",
-    "files": ["main.js", "app/**/*", "icon.png"],
+    "files": ["main.js", "server.js", "app/**/*", "icon.png"],
     "win": { "target": ["nsis"], "icon": "icon.png" },
     "nsis": { "oneClick": true, "perMachine": false, "deleteAppDataOnUninstall": false },
     "artifactName": "StyleConnect-Setup.${ext}"

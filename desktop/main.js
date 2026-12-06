@@ -1,11 +1,9 @@
 const { app, BrowserWindow, shell, session, Menu } = require("electron");
-const http = require("http");
-const fs = require("fs");
+const { createServer } = require("./server");
 const path = require("path");
 
 const PORT = 47831; // «localhost» уже разрешён в Firebase для входа через Google
 const ROOT = path.join(__dirname, "app");
-const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml", ".json": "application/json" };
 
 // Google не пускает вход во встроенных браузерах, поэтому убираем слово Electron из User-Agent.
 app.userAgentFallback = app.userAgentFallback.replace(/\s*Electron\/\S+/, "").replace(/\s*styleconnect-desktop\/\S+/i, "").replace(/\s*StyleConnect\/\S+/i, "");
@@ -13,17 +11,7 @@ app.setAppUserModelId("com.styleconnect.desktop");
 
 function serve() {
   return new Promise((resolve) => {
-    const server = http.createServer((req, res) => {
-      let p = decodeURIComponent(req.url.split("?")[0]);
-      if (p === "/") p = "/index.html";
-      const file = path.join(ROOT, path.normalize(p));
-      if (!file.startsWith(ROOT)) { res.writeHead(403); return res.end(); }
-      fs.readFile(file, (err, data) => {
-        if (err) { res.writeHead(404); return res.end("404"); }
-        res.writeHead(200, { "Content-Type": TYPES[path.extname(file)] || "application/octet-stream" });
-        res.end(data);
-      });
-    });
+    const server = createServer(ROOT, PORT);
     server.on("error", () => resolve(false));
     server.listen(PORT, "127.0.0.1", () => resolve(true));
   });
