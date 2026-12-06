@@ -6,6 +6,10 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
 import android.graphics.BitmapFactory
+import android.media.MediaPlayer
+import android.provider.ContactsContract
+import android.media.MediaRecorder
+import java.io.File
 import android.net.Uri
 import android.os.Bundle
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -88,6 +92,7 @@ private val Emojis = ("😀 😁 😂 🤣 😊 😍 😘 😎 🤔 😐 🙄 �
 private val Reactions = listOf("👍", "👎", "❤️", "🔥", "🎉", "😂", "😮", "😢", "😡", "🙏", "👏", "🤔")
 
 private fun preview(m: Message) = when {
+    m.voice -> "🎤 Голосовое сообщение"
     m.url.isEmpty() -> m.text
     m.image -> "📷 Фото" + if (m.text.isNotEmpty()) ": " + m.text else ""
     else -> "📎 " + m.fname
@@ -111,6 +116,21 @@ class MainActivity : ComponentActivity() {
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     private var profile by mutableStateOf<String?>(null)
     private var tab by mutableStateOf(0)
+    private class Contact(val name: String, val phones: List<String>, val emails: List<String>)
+    private var contacts by mutableStateOf<List<Contact>?>(null)
+    private var contactsAllowed by mutableStateOf(false)
+    private val registered = androidx.compose.runtime.mutableStateMapOf<String, String>()
+    private val askContacts = registerForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        contactsAllowed = granted
+        if (granted) loadContacts()
+    }
+    private var recorder: MediaRecorder? = null
+    private var recStart = 0L
+    private var recording by mutableStateOf(false)
+    private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    private var player: MediaPlayer? = null
+    private var playingUrl by mutableStateOf<String?>(null)
+    private var recFile: File? = null
     private var inForeground by mutableStateOf(false)
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -122,6 +142,7 @@ class MainActivity : ComponentActivity() {
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+        contactsAllowed = checkSelfPermission(android.Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
         intent.getStringExtra("from")?.let { open = it }
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light) {
@@ -152,6 +173,120 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         intent.getStringExtra("from")?.let { open = it }
+    }
+
+    private fun loadContacts() {
+        Thread {
+            val names = HashMap<Long, String>()
+            val phones = HashMap<Long, MutableList<String>>()
+            val emails = HashMap<Long, MutableList<String>>()
+            try {
+                contentResolver.query(ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                    arrayOf(ContactsContract.CommonDataKinds.Phone.CONTACT_ID, ContactsContract.Contacts.DISPLAY_NAME,
+                        ContactsContract.CommonDataKinds.Phone.NUMBER), null, null, null)?.use { c ->
+                    while (c.moveToNext()) {
+                        val id = c.getLong(0)
+                        names[id] = c.getString(1).orEmpty()
+                        phones.getOrPut(id) { mutableListOf() }.add(c.getString(2).orEmpty())
+                    }
+                }
+                contentResolver.query(ContactsContract.CommonDataKinds.Email.CONTENT_URI,
+                    arrayOf(ContactsContract.CommonDataKinds.Email.CONTACT_ID, ContactsContract.Contacts.DISPLAY_NAME,
+                        ContactsContract.CommonDataKinds.Email.ADDRESS), null, null, null)?.use { c ->
+                    while (c.moveToNext()) {
+                        val id = c.getLong(0)
+                        names[id] = c.getString(1).orEmpty()
+                        emails.getOrPut(id) { mutableListOf() }.add(c.getString(2).orEmpty())
+                    }
+                }
+            } catch (_: Exception) { }
+            val list = names.map { (id, name) -> Contact(name, phones[id].orEmpty().distinct(), emails[id].orEmpty().distinct()) }
+                .filter { it.name.isNotBlank() }.sortedBy { it.name.lowercase() }
+            runOnUiThread {
+                contacts = list
+                list.flatMap { it.emails }.distinct().take(800).forEach { email ->
+                    Repo.lookupEmail(email) { uid -> if (uid != null) { registered[email] = uid; Repo.peek(uid) } }
+                }
+            }
+        }.start()
+    }
+
+    private fun invite(c: Contact) {
+        val text = "Привет! Общайся со мной в StyleConnect: https://styleconnect-7f91c.web.app (мой ник @" + Repo.me?.handle + ")"
+        val intent = when {
+            c.phones.isNotEmpty() -> Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + Uri.encode(c.phones[0])))
+                .putExtra("sms_body", text)
+            c.emails.isNotEmpty() -> Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:" + c.emails[0]))
+                .putExtra(Intent.EXTRA_SUBJECT, "StyleConnect").putExtra(Intent.EXTRA_TEXT, text)
+            else -> Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null)
+        }
+        try { startActivity(intent) } catch (_: Exception) {
+            startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), null))
+        }
+    }
+
+    private fun startRecording() {
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            askMic.launch(android.Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        try {
+            val file = File(cacheDir, "voice_" + System.currentTimeMillis() + ".m4a")
+            @Suppress("DEPRECATION")
+            val r = if (Build.VERSION.SDK_INT >= 31) MediaRecorder(this) else MediaRecorder()
+            r.setAudioSource(MediaRecorder.AudioSource.MIC)
+            r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+            r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            r.setAudioEncodingBitRate(64000)
+            r.setAudioSamplingRate(44100)
+            r.setOutputFile(file.absolutePath)
+            r.prepare()
+            r.start()
+            recorder = r; recFile = file; recStart = System.currentTimeMillis(); recording = true
+        } catch (e: Exception) {
+            recorder = null; recording = false
+            Repo.info = "Не удалось начать запись"
+        }
+    }
+
+    /** other == null cancels the recording. */
+    private fun stopRecording(other: String?) {
+        val r = recorder ?: return
+        recorder = null; recording = false
+        val seconds = ((System.currentTimeMillis() - recStart) / 1000).toInt()
+        try { r.stop() } catch (_: Exception) { }
+        r.release()
+        val file = recFile
+        if (other == null || file == null || seconds < 1) return
+        if (!Cloud.ready) { Repo.info = "Загрузка файлов пока не настроена"; return }
+        Repo.info = "Отправляю…"
+        Cloud.upload(this, Uri.fromFile(file), "voice.m4a", "audio/mp4") { res, err ->
+            if (res == null) Repo.info = err ?: "Не удалось отправить"
+            else { Repo.info = ""; Repo.sendVoice(other, res.url, seconds) }
+        }
+    }
+
+    private fun togglePlay(url: String) {
+        val old = player
+        old?.release(); player = null
+        if (playingUrl == url) { playingUrl = null; return }
+        try {
+            val p = MediaPlayer()
+            p.setDataSource(url)
+            p.setOnPreparedListener { it.start() }
+            p.setOnCompletionListener { it.release(); if (player === it) { player = null; playingUrl = null } }
+            p.setOnErrorListener { mp, _, _ -> mp.release(); if (player === mp) { player = null; playingUrl = null }; true }
+            p.prepareAsync()
+            player = p; playingUrl = url
+        } catch (e: Exception) {
+            playingUrl = null
+        }
+    }
+
+    override fun onDestroy() {
+        player?.release(); player = null
+        recorder?.let { try { it.stop() } catch (_: Exception) { }; it.release() }; recorder = null
+        super.onDestroy()
     }
 
     override fun onStart() { super.onStart(); inForeground = true }
@@ -286,11 +421,13 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Tabs() {
         Column(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1f)) { if (tab == 0) Chats() else Settings() }
+            Box(Modifier.weight(1f)) { when (tab) { 0 -> Chats(); 1 -> Contacts(); else -> Settings() } }
             NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                 NavigationBarItem(selected = tab == 0, onClick = { tab = 0; Repo.info = "" },
                     icon = { Text("💬", fontSize = 20.sp) }, label = { Text("Чаты") })
                 NavigationBarItem(selected = tab == 1, onClick = { tab = 1; Repo.info = "" },
+                    icon = { Text("📇", fontSize = 20.sp) }, label = { Text("Контакты") })
+                NavigationBarItem(selected = tab == 2, onClick = { tab = 2; Repo.info = "" },
                     icon = { Text("👤", fontSize = 20.sp) }, label = { Text("Профиль") })
             }
         }
@@ -321,6 +458,53 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun GroupProfile(gid: String) {
+        val g = Repo.people[gid] ?: return
+        val colors = MaterialTheme.colorScheme
+        val myId = Repo.me?.uid
+        val admin = myId != null && myId in g.admins
+        var handle by remember { mutableStateOf("") }
+        BackHandler { profile = null }
+        Column(Modifier.fillMaxSize().background(colors.background).verticalScroll(rememberScrollState())) {
+            Column(Modifier.fillMaxWidth().background(colors.primary).statusBarsPadding().padding(bottom = 24.dp)) {
+                TextButton(onClick = { profile = null }) { Text("←", fontSize = 24.sp, color = Color.White) }
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Avatar(g.name, 110)
+                    Spacer(Modifier.height(12.dp))
+                    Text(g.name, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
+                    Text(g.members.size.toString() + " участников", color = Color.White.copy(alpha = 0.8f))
+                }
+            }
+            Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Main("Написать в группу", true) { open = gid; profile = null }
+                if (admin) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Input(handle, { handle = it }, "@имя участника", Modifier.weight(1f), 1)
+                    TextButton(enabled = handle.isNotBlank(), onClick = { Repo.addMember(gid, handle); handle = "" }) { Text("Добавить") }
+                }
+                if (Repo.info.isNotEmpty()) Text(Repo.info, color = colors.onSurfaceVariant)
+                Text("Участники", fontWeight = FontWeight.SemiBold)
+                g.members.forEach { uid ->
+                    val p = if (uid == myId) Repo.me else Repo.person(uid)
+                    Row(Modifier.fillMaxWidth().clickable(enabled = uid != myId) { profile = uid }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Avatar(p?.name ?: "?", 40, url = p?.avatar.orEmpty())
+                        Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                            Text(p?.name ?: "…", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(if (uid in g.admins) "админ" else "@" + p?.handle.orEmpty(), fontSize = 13.sp,
+                                color = colors.onSurfaceVariant)
+                        }
+                        if (admin && uid != myId) TextButton(onClick = { Repo.removeMember(gid, uid) }) { Text("✕") }
+                    }
+                }
+                OutlinedButton(onClick = { Repo.leaveGroup(gid); profile = null; open = null },
+                    shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                    Text("Выйти из группы", color = colors.error)
+                }
+            }
+        }
+    }
+
+    @Composable
     private fun InfoRow(label: String, value: String, click: (() -> Unit)? = null) {
         Column(Modifier.fillMaxWidth().then(if (click != null) Modifier.clickable { click() } else Modifier).padding(vertical = 4.dp)) {
             Text(value, fontSize = 16.sp)
@@ -330,7 +514,8 @@ class MainActivity : ComponentActivity() {
 
     @Composable
     private fun UserProfile(uid: String) {
-        val person = Repo.people[uid]
+        if (Repo.people[uid]?.group == true) { GroupProfile(uid); return }
+        val person = Repo.person(uid)
         val colors = MaterialTheme.colorScheme
         val clipboard = LocalClipboardManager.current
         val myId = Repo.me?.uid
@@ -342,7 +527,9 @@ class MainActivity : ComponentActivity() {
             Column(Modifier.fillMaxWidth().background(colors.primary).statusBarsPadding().padding(bottom = 24.dp)) {
                 TextButton(onClick = { profile = null }) { Text("←", fontSize = 24.sp, color = Color.White) }
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Avatar(person?.name ?: "?", 110, url = person?.avatar.orEmpty())
+                    Box(Modifier.clip(CircleShape).clickable(enabled = person?.avatar.orEmpty().isNotEmpty()) { viewer = person?.avatar }) {
+                        Avatar(person?.name ?: "?", 110, url = person?.avatar.orEmpty())
+                    }
                     Spacer(Modifier.height(12.dp))
                     Text(person?.name ?: "Загрузка…", fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
                     if (person != null) {
@@ -362,6 +549,30 @@ class MainActivity : ComponentActivity() {
                     clipboard.setText(AnnotatedString("@" + person.handle))
                 }
                 Main("Написать сообщение", true) { open = uid; profile = null }
+                OutlinedButton(onClick = { Repo.togglePin(uid) }, shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                    Text(if (uid in Repo.pins) "Открепить чат" else "Закрепить чат")
+                }
+                if (uid != myId) OutlinedButton(onClick = {
+                    val send = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_TEXT, person.name + " — @" + person.handle + " в StyleConnect")
+                    }
+                    startActivity(Intent.createChooser(send, null))
+                }, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                    Text("Поделиться контактом")
+                }
+                val common = Repo.people.values.filter { it.group && uid in it.members }
+                if (uid != myId && common.isNotEmpty()) {
+                    Text("Общие группы: " + common.size, fontWeight = FontWeight.SemiBold)
+                    common.forEach { g ->
+                        Row(Modifier.fillMaxWidth().clickable { open = g.uid; profile = null }.padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Avatar(g.name, 40)
+                            Text(g.name, Modifier.padding(start = 12.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
                 if (uid != myId) OutlinedButton(onClick = { Repo.block(uid, !iBlocked) }, shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().height(52.dp)) {
                     Text(if (iBlocked) "Разблокировать" else "Заблокировать", color = if (iBlocked) colors.primary else colors.error)
@@ -388,6 +599,60 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
+        }
+    }
+
+    @Composable
+    private fun Contacts() {
+        var q by remember { mutableStateOf("") }
+        var asked by remember { mutableStateOf<Contact?>(null) }
+        val colors = MaterialTheme.colorScheme
+        LaunchedEffect(contactsAllowed) { if (contactsAllowed && contacts == null) loadContacts() }
+        Column(Modifier.fillMaxSize().imePadding()) {
+            Bar { Text("Контакты", Modifier.padding(start = 8.dp), fontSize = 21.sp, fontWeight = FontWeight.Bold) }
+            if (!contactsAllowed) Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
+                Column(Modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Text("Разрешите доступ к контактам, чтобы увидеть, кто из знакомых уже в StyleConnect",
+                        textAlign = TextAlign.Center, color = colors.onSurfaceVariant)
+                    Main("Разрешить", true) { askContacts.launch(android.Manifest.permission.READ_CONTACTS) }
+                }
+            } else {
+                Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) { Input(q, { q = it }, "Поиск контактов", Modifier.weight(1f), 1) }
+                val list = contacts.orEmpty()
+                    .filter { c -> q.isBlank() || c.name.contains(q, true) || c.phones.any { it.contains(q) } }
+                    .sortedWith(compareByDescending<Contact> { c -> c.emails.any { it in registered } }
+                        .thenBy { it.name.lowercase() })
+                if (contacts == null) Text("Загружаю…", Modifier.padding(16.dp), color = colors.onSurfaceVariant)
+                LazyColumn(Modifier.weight(1f)) {
+                    items(list.size) { i ->
+                        val c = list[i]
+                        val uid = c.emails.firstNotNullOfOrNull { registered[it] }
+                        val p = uid?.let { Repo.person(it) }
+                        Row(Modifier.fillMaxWidth().clickable {
+                            if (uid != null) { Repo.info = ""; open = uid } else asked = c
+                        }.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Avatar(c.name, 46, url = p?.avatar.orEmpty())
+                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                Text(c.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(if (uid != null) "В StyleConnect" + (p?.handle?.let { " · @$it" } ?: "") else "Не в StyleConnect",
+                                    fontSize = 13.sp, color = if (uid != null) colors.primary else colors.onSurfaceVariant)
+                            }
+                            if (uid == null) Text("Пригласить", color = colors.primary, fontSize = 13.sp)
+                        }
+                        HorizontalDivider(Modifier.padding(start = 70.dp), color = colors.outlineVariant)
+                    }
+                }
+            }
+        }
+        asked?.let { c ->
+            AlertDialog(
+                onDismissRequest = { asked = null },
+                title = { Text("Не зарегистрирован") },
+                text = { Text(c.name + " не зарегистрирован в StyleConnect. Пригласить?") },
+                confirmButton = { TextButton(onClick = { invite(c); asked = null }) { Text("Пригласить") } },
+                dismissButton = { TextButton(onClick = { asked = null }) { Text("Отмена") } }
+            )
         }
     }
 
@@ -425,7 +690,7 @@ class MainActivity : ComponentActivity() {
                 Field(bio, { bio = it.take(140) }, "О себе")
                 Main("Сохранить", name.isNotBlank() && handle.isNotBlank()) { Repo.updateProfile(name, handle, bio) }
                 if (Repo.info.isNotEmpty()) Text(Repo.info, textAlign = TextAlign.Center)
-                TextButton(onClick = { tab = 0; open = null; profile = null; Repo.signOut() }) {
+                TextButton(onClick = { tab = 0; open = null; profile = null; contacts = null; registered.clear(); Repo.signOut() }) {
                     Text("Выйти", color = MaterialTheme.colorScheme.error)
                 }
             }
@@ -467,6 +732,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Chats() {
         var search by remember { mutableStateOf("") }
+        var creating by remember { mutableStateOf(false) }
         val me = Repo.me ?: return
         val colors = MaterialTheme.colorScheme
         val q = search.trim().lowercase().removePrefix("@")
@@ -481,6 +747,7 @@ class MainActivity : ComponentActivity() {
                     Text("StyleConnect", fontSize = 21.sp, fontWeight = FontWeight.Bold)
                     Text("@" + me.handle, fontSize = 13.sp, color = colors.onSurfaceVariant)
                 }
+                TextButton(onClick = { creating = true }) { Text("👥", fontSize = 22.sp) }
             }
             Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Input(search, { search = it }, "Поиск по @имени", Modifier.weight(1f), 1)
@@ -502,7 +769,7 @@ class MainActivity : ComponentActivity() {
                 items(list, key = { it.uid }) { p ->
                     val history = Repo.messages[p.uid].orEmpty()
                     val last = history.lastOrNull()
-                    val unread = history.count { !it.mine && it.status != "read" }
+                    val unread = if (p.group) 0 else history.count { !it.mine && it.status != "read" }
                     Row(Modifier.fillMaxWidth().combinedClickable(onClick = { Repo.info = ""; open = p.uid }, onLongClick = { Repo.togglePin(p.uid) })
                         .padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                         Avatar(p.name, 54, url = p.avatar)
@@ -514,7 +781,8 @@ class MainActivity : ComponentActivity() {
                                 if (last != null) Text(clock(last.time), fontSize = 12.sp, color = colors.onSurfaceVariant)
                             }
                             Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(last?.let { preview(it) } ?: ("@" + p.handle), Modifier.weight(1f), fontSize = 15.sp, maxLines = 1,
+                                Text(last?.let { (if (p.group) (if (it.mine) "Вы" else Repo.person(it.from)?.name.orEmpty()) + ": " else "") + preview(it) }
+                                    ?: (if (p.group) "Группа" else "@" + p.handle), Modifier.weight(1f), fontSize = 15.sp, maxLines = 1,
                                     overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant)
                                 if (unread > 0) Text(unread.toString(), color = colors.onPrimary, fontSize = 12.sp,
                                     modifier = Modifier.background(colors.primary, CircleShape)
@@ -525,6 +793,39 @@ class MainActivity : ComponentActivity() {
                     HorizontalDivider(Modifier.padding(start = 78.dp), color = colors.outlineVariant)
                 }
             }
+        }
+        if (creating) {
+            var title by remember { mutableStateOf("") }
+            var chosen by remember { mutableStateOf(setOf<String>()) }
+            AlertDialog(
+                onDismissRequest = { creating = false },
+                title = { Text("Новая группа") },
+                text = {
+                    Column {
+                        Field(title, { title = it.take(60) }, "Название")
+                        Spacer(Modifier.height(8.dp))
+                        Text("Участники", color = colors.onSurfaceVariant)
+                        LazyColumn(Modifier.heightIn(max = 240.dp)) {
+                            items(Repo.people.values.filter { !it.group && it.uid != me.uid }.toList(), key = { it.uid }) { p ->
+                                Row(Modifier.fillMaxWidth().clickable {
+                                    chosen = if (p.uid in chosen) chosen - p.uid else chosen + p.uid
+                                }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(checked = p.uid in chosen, onCheckedChange = null)
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(p.name)
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    TextButton(enabled = title.isNotBlank(), onClick = {
+                        Repo.createGroup(title, chosen.toList()) { open = it }
+                        creating = false
+                    }) { Text("Создать") }
+                },
+                dismissButton = { TextButton(onClick = { creating = false }) { Text("Отмена") } }
+            )
         }
     }
 
@@ -569,6 +870,7 @@ class MainActivity : ComponentActivity() {
                     if (person != null) {
                         val typingNow = now - (Repo.typing[other] ?: 0L) < 5000
                         val status = when {
+                            person.group -> person.members.size.toString() + " участников"
                             other == myId -> "Ваши заметки"
                             typingNow -> "печатает…"
                             person.seen > 0 && now - person.seen < 120000 -> "в сети"
@@ -579,7 +881,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 }
-                if (person != null && other != myId) TextButton(onClick = { Repo.block(other, !iBlocked) }) {
+                if (person != null && other != myId && !person.group) TextButton(onClick = { Repo.block(other, !iBlocked) }) {
                     Text(if (iBlocked) "Разблок." else "⛔")
                 }
             }
@@ -593,7 +895,7 @@ class MainActivity : ComponentActivity() {
                             Text(day(m.time), Modifier.align(Alignment.CenterHorizontally).padding(8.dp)
                                 .background(colors.surface, CircleShape).padding(horizontal = 12.dp, vertical = 4.dp),
                                 fontSize = 12.sp, color = colors.onSurfaceVariant)
-                        Bubble(m) { selected = m }
+                        Bubble(m, if (person?.group == true && !m.mine) (Repo.person(m.from)?.name ?: "…") else null) { selected = m }
                     }
                 }
             }
@@ -601,6 +903,11 @@ class MainActivity : ComponentActivity() {
                 if (iBlocked) "Вы заблокировали этого пользователя" else "Пользователь ограничил сообщения",
                 Modifier.fillMaxWidth().background(colors.surface).padding(8.dp),
                 textAlign = TextAlign.Center, color = colors.onSurfaceVariant)
+            if (recording) Row(Modifier.fillMaxWidth().background(colors.surface).padding(start = 16.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Text("● Запись… нажмите ■, чтобы отправить", Modifier.weight(1f), color = colors.error)
+                TextButton(onClick = { stopRecording(null) }) { Text("Отмена") }
+            }
             val context = editing ?: replying
             if (context != null) Surface(color = colors.surface) {
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -620,17 +927,24 @@ class MainActivity : ComponentActivity() {
                     Input(draft, { draft = it.take(4000); if (it.isNotEmpty()) Repo.typing(other) }, "Сообщение", Modifier.weight(1f), 5)
                     Spacer(Modifier.width(8.dp))
                     val ready = person != null && draft.isNotBlank() && !iBlocked && !blockedMe
+                    val canRecord = person != null && draft.isBlank() && editing == null && !iBlocked && !blockedMe
+                    val active = ready || canRecord || recording
                     Box(Modifier.size(52.dp).clip(CircleShape)
-                        .background(if (ready) colors.primary else colors.surfaceVariant)
-                        .clickable(enabled = ready) {
-                            val edit = editing
-                            val quote = replying?.let { "↩ " + it.text.replace('\n', ' ').take(60) + "\n" }.orEmpty()
-                            val done = if (edit != null) Repo.edit(other, edit.id, draft.trim())
-                                else Repo.send(other, quote + draft.trim())
-                            if (done) { draft = ""; editing = null; replying = null }
+                        .background(if (active) colors.primary else colors.surfaceVariant)
+                        .clickable(enabled = active) {
+                            if (recording) stopRecording(other)
+                            else if (canRecord) startRecording()
+                            else {
+                                val edit = editing
+                                val quote = replying?.let { "↩ " + it.text.replace('\n', ' ').take(60) + "\n" }.orEmpty()
+                                val done = if (edit != null) Repo.edit(other, edit.id, draft.trim())
+                                    else Repo.send(other, quote + draft.trim())
+                                if (done) { draft = ""; editing = null; replying = null }
+                            }
                         },
                         contentAlignment = Alignment.Center) {
-                        Text("➤", fontSize = 22.sp, color = if (ready) colors.onPrimary else colors.onSurfaceVariant)
+                        Text(if (recording) "■" else if (draft.isBlank() && editing == null) "🎤" else "➤", fontSize = 22.sp,
+                            color = if (active) colors.onPrimary else colors.onSurfaceVariant)
                     }
                 }
             }
@@ -693,7 +1007,7 @@ class MainActivity : ComponentActivity() {
 
     @OptIn(ExperimentalFoundationApi::class)
     @Composable
-    private fun Bubble(m: Message, menu: () -> Unit) {
+    private fun Bubble(m: Message, sender: String?, menu: () -> Unit) {
         val colors = MaterialTheme.colorScheme
         val shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp,
             bottomStart = if (m.mine) 18.dp else 4.dp, bottomEnd = if (m.mine) 4.dp else 18.dp)
@@ -704,7 +1018,15 @@ class MainActivity : ComponentActivity() {
                 .background(if (m.mine) colors.primaryContainer else colors.surface, shape)
                 .combinedClickable(onClick = {}, onLongClick = menu)
                 .padding(horizontal = 12.dp, vertical = 7.dp)) {
-                if (m.url.isNotEmpty()) {
+                if (sender != null) Text(sender, color = colors.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                if (m.voice) Row(Modifier.clickable { togglePlay(m.url) }.padding(vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.size(40.dp).background(colors.primary, CircleShape), Alignment.Center) {
+                        Text(if (playingUrl == m.url) "⏸" else "▶", color = colors.onPrimary)
+                    }
+                    Spacer(Modifier.width(8.dp))
+                    Text("🎤 " + "%d:%02d".format(m.dur / 60, m.dur % 60), color = textColor)
+                } else if (m.url.isNotEmpty()) {
                     if (m.image) AttachedImage(m.url) else Text("📎 " + m.fname, color = colors.primary,
                         modifier = Modifier.clickable { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(m.url))) }
                             .padding(vertical = 4.dp))

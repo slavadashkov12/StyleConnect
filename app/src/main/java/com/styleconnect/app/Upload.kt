@@ -20,21 +20,22 @@ object Cloud {
 
     class Result(val url: String, val name: String, val image: Boolean)
 
-    fun upload(context: Context, uri: Uri, done: (Result?, String?) -> Unit) {
+    fun upload(context: Context, uri: Uri, nameOverride: String? = null, mimeOverride: String? = null,
+               done: (Result?, String?) -> Unit) {
         val app = context.applicationContext
         val main = Handler(Looper.getMainLooper())
         Thread {
             var result: Result? = null
             var error: String? = null
             try {
-                var name = "file"
-                app.contentResolver.query(uri, null, null, null, null)?.use { c ->
+                var name = nameOverride ?: "file"
+                if (nameOverride == null) app.contentResolver.query(uri, null, null, null, null)?.use { c ->
                     if (c.moveToFirst()) {
                         val i = c.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                         if (i >= 0) name = c.getString(i) ?: name
                     }
                 }
-                val mime = app.contentResolver.getType(uri) ?: "application/octet-stream"
+                val mime = mimeOverride ?: app.contentResolver.getType(uri) ?: "application/octet-stream"
                 val bytes = app.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                     ?: throw IllegalStateException("Не удалось прочитать файл")
                 if (bytes.size > LIMIT) throw IllegalStateException("Файл больше 10 МБ")

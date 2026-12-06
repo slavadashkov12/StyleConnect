@@ -16,18 +16,21 @@ import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import com.google.firebase.firestore.MetadataChanges
 import com.google.firebase.firestore.SetOptions
+import java.security.MessageDigest
 import javax.crypto.spec.SecretKeySpec
 
 enum class Step { LOADING, SIGNED_OUT, PROFILE, READY }
 
 data class Person(val uid: String, val name: String, val handle: String, val key: String, val keyChanged: Boolean, val bio: String = "",
     val seen: Long = 0L, val blocked: List<String> = emptyList(),
-    val avatar: String = "")
+    val avatar: String = "", val group: Boolean = false,
+    val members: List<String> = emptyList(), val admins: List<String> = emptyList())
 
 /** status: pending, sent, delivered or read */
 data class Message(val id: String, val text: String, val mine: Boolean, val time: Long, val status: String,
     val edited: Boolean = false, val reactions: String = "",
-    val url: String = "", val image: Boolean = false, val fname: String = "")
+    val url: String = "", val image: Boolean = false, val fname: String = "",
+    val from: String = "", val voice: Boolean = false, val dur: Int = 0)
 
 /** All Firebase work. Callbacks arrive on the main thread. */
 object Repo {
@@ -49,6 +52,11 @@ object Repo {
     private var viewing: String? = null
     private var chatList: ListenerRegistration? = null
     private val listeners = HashMap<String, List<ListenerRegistration>>()
+    val names = mutableStateMapOf<String, Person>()
+    private val groupIds = HashSet<String>()
+    private val groupListeners = HashMap<String, ListenerRegistration>()
+    private val peekListeners = HashMap<String, ListenerRegistration>()
+    private var groupList: ListenerRegistration? = null
     private val raw = HashMap<String, List<DocumentSnapshot>>()
 
     fun start(context: Context) {
@@ -137,6 +145,28 @@ object Repo {
         step = Step.READY
         watch(uid)
         registerPush()
+        auth.currentUser?.email?.let { db.collection("emails").document(emailHash(it)).set(mapOf("uid" to uid)) }
+        groupList = db.collection("groups").whereArrayContains("members", uid).addSnapshotListener { snap, error ->
+            if (snap == null) { if (error != null) info = "Нет доступа к группам: " + error.code; return@addSnapshotListener }
+            val ids = snap.documents.map { it.id }.toSet()
+            (groupIds - ids).forEach { gid ->
+                groupListeners.remove(gid)?.remove(); groupIds.remove(gid)
+                people.remove(gid); messages.remove(gid); raw.remove(gid)
+            }
+            snap.documents.forEach { g ->
+                val gid = g.id
+                val members = (g.get("members") as? List<*>).orEmpty().filterIsInstance<String>()
+                val admins = (g.get("admins") as? List<*>).orEmpty().filterIsInstance<String>()
+                groupIds.add(gid)
+                people[gid] = Person(gid, g.getString("name").orEmpty(), "", "", false, "", 0L, emptyList(), "", true, members, admins)
+                members.forEach { peek(it) }
+                if (!groupListeners.containsKey(gid))
+                    groupListeners[gid] = msgs(gid).orderBy("time").limitToLast(100)
+                        .addSnapshotListener(MetadataChanges.INCLUDE) { s, _ ->
+                            if (s != null) { raw[gid] = s.documents; decrypt(gid) }
+                        }
+            }
+        }
         chatList = db.collection("chats").whereArrayContains("members", uid).addSnapshotListener { snap, error ->
             if (error != null) info = "Нет доступа к чатам: " + error.code
             snap?.documents?.forEach { chat ->
@@ -152,11 +182,78 @@ object Repo {
         }
     }
 
+    private val emailCache = HashMap<String, String>()
+
+    fun emailHash(email: String): String = MessageDigest.getInstance("SHA-256")
+        .digest(email.trim().lowercase().toByteArray()).joinToString("") { "%02x".format(it) }
+
+    /** Finds a registered user by e-mail without exposing any list of users. */
+    fun lookupEmail(email: String, found: (String?) -> Unit) {
+        val hash = emailHash(email)
+        emailCache[hash]?.let { found(it.ifEmpty { null }); return }
+        db.collection("emails").document(hash).get().addOnSuccessListener { d ->
+            val uid = d.getString("uid")?.takeIf { it != me?.uid }
+            emailCache[hash] = uid.orEmpty()
+            found(uid)
+        }
+    }
+
+    fun isGroup(id: String) = id in groupIds
+
+    fun person(uid: String): Person? = people[uid] ?: names[uid]
+
+    private fun msgs(other: String) =
+        if (isGroup(other)) db.collection("groups").document(other).collection("messages")
+        else db.collection("chats").document(chatId(other)).collection("messages")
+
+    /** Follows only the profile of a group member, without opening a chat with them. */
+    fun peek(uid: String) {
+        if (uid == me?.uid || peekListeners.containsKey(uid)) return
+        peekListeners[uid] = db.collection("users").document(uid).addSnapshotListener { doc, _ ->
+            if (doc == null || !doc.exists()) return@addSnapshotListener
+            names[uid] = Person(uid, doc.getString("name").orEmpty(), doc.getString("handle").orEmpty(),
+                doc.getString("key").orEmpty(), false, doc.getString("bio").orEmpty(),
+                doc.getTimestamp("seen")?.toDate()?.time ?: 0L, emptyList(), doc.getString("avatar").orEmpty())
+        }
+    }
+
+    fun createGroup(name: String, others: List<String>, done: (String) -> Unit) {
+        val uid = me?.uid ?: return
+        if (name.isBlank()) { info = "Введите название группы"; return }
+        val ref = db.collection("groups").document()
+        ref.set(mapOf("name" to name.trim().take(60), "owner" to uid, "admins" to listOf(uid),
+            "members" to (listOf(uid) + others).distinct(), "created" to FieldValue.serverTimestamp()))
+            .addOnSuccessListener { done(ref.id) }
+            .addOnFailureListener { fail(it) }
+    }
+
+    fun addMember(gid: String, handle: String) {
+        val login = handle.trim().removePrefix("@").lowercase()
+        if (!login.matches(Regex("[a-z0-9_]{3,20}"))) { info = "Такого @имени нет"; return }
+        db.collection("handles").document(login).get().addOnSuccessListener { d ->
+            val uid = d.getString("uid")
+            if (uid == null) info = "Пользователь не найден"
+            else db.collection("groups").document(gid).update("members", FieldValue.arrayUnion(uid))
+                .addOnSuccessListener { info = "" }.addOnFailureListener { fail(it) }
+        }.addOnFailureListener { fail(it) }
+    }
+
+    fun removeMember(gid: String, uid: String) {
+        db.collection("groups").document(gid)
+            .update("members", FieldValue.arrayRemove(uid), "admins", FieldValue.arrayRemove(uid))
+            .addOnFailureListener { fail(it) }
+    }
+
+    fun leaveGroup(gid: String) {
+        val uid = me?.uid ?: return
+        removeMember(gid, uid)
+    }
+
     fun chatId(other: String) = listOf(me!!.uid, other).sorted().joinToString("_")
 
     /** Follows the profile and the messages of one conversation. */
     fun watch(other: String) {
-        if (listeners.containsKey(other)) return
+        if (listeners.containsKey(other) || isGroup(other)) return
         val chat = chatId(other)
         val profile = db.collection("users").document(other).addSnapshotListener { doc, _ ->
             if (doc == null || !doc.exists()) return@addSnapshotListener
@@ -190,8 +287,9 @@ object Repo {
 
     private fun decrypt(other: String) {
         // The key is only needed for messages sent before cloud chats.
-        val key = key(other)
-        val chat = chatId(other)
+        val group = isGroup(other)
+        val key = if (group) null else key(other)
+        val chat = if (group) other else chatId(other)
         val uid = me?.uid ?: return
         messages[other] = raw[other].orEmpty().mapNotNull { d ->
             val from = d.getString("from").orEmpty()
@@ -202,12 +300,14 @@ object Repo {
             val status = if (d.metadata.hasPendingWrites() && from == uid) "pending" else d.getString("status") ?: "sent"
             val reactions = (d.get("reactions") as? Map<*, *>)?.values?.joinToString(" ").orEmpty()
             Message(d.id, text, from == uid, time, status, d.getBoolean("edited") == true, reactions,
-                d.getString("url").orEmpty(), d.getString("kind") == "image", d.getString("fname").orEmpty())
+                d.getString("url").orEmpty(), d.getString("kind") == "image", d.getString("fname").orEmpty(),
+                from, d.getString("kind") == "voice", (d.getLong("dur") ?: 0L).toInt())
         }
     }
 
     /** Tells the author that a message arrived or was read. */
     private fun mark(other: String) {
+        if (isGroup(other)) return
         val uid = me?.uid ?: return
         val next = if (viewing == other) "read" else "delivered"
         raw[other].orEmpty().forEach { d ->
@@ -221,30 +321,34 @@ object Repo {
         if (other != null) mark(other)
     }
 
-    /** Works offline too: Firestore keeps the message and sends it later. */
-    fun send(other: String, text: String): Boolean {
-        val uid = me?.uid ?: return false
+    private fun post(other: String, fields: Map<String, Any>) {
+        val uid = me?.uid ?: return
+        val data = fields + mapOf("from" to uid, "time" to FieldValue.serverTimestamp(), "status" to "sent")
+        if (isGroup(other)) {
+            msgs(other).document().set(data).addOnFailureListener { fail(it) }
+            return
+        }
         val chat = chatId(other)
         val chatRef = db.collection("chats").document(chat)
-        val message = chatRef.collection("messages").document()
         val batch = db.batch()
         batch.set(chatRef, mapOf("members" to chat.split("_"), "updated" to FieldValue.serverTimestamp()), SetOptions.merge())
-        batch.set(message, mapOf("from" to uid, "text" to text,
-            "time" to FieldValue.serverTimestamp(), "status" to "sent"))
+        batch.set(chatRef.collection("messages").document(), data)
         batch.commit().addOnFailureListener { fail(it) }
+    }
+
+    /** Works offline too: Firestore keeps the message and sends it later. */
+    fun send(other: String, text: String): Boolean {
+        if (me == null) return false
+        post(other, mapOf("text" to text))
         return true
     }
 
     fun sendFile(other: String, url: String, name: String, image: Boolean, caption: String) {
-        val uid = me?.uid ?: return
-        val chat = chatId(other)
-        val chatRef = db.collection("chats").document(chat)
-        val message = chatRef.collection("messages").document()
-        val batch = db.batch()
-        batch.set(chatRef, mapOf("members" to chat.split("_"), "updated" to FieldValue.serverTimestamp()), SetOptions.merge())
-        batch.set(message, mapOf("from" to uid, "text" to caption, "url" to url, "fname" to name,
-            "kind" to (if (image) "image" else "file"), "time" to FieldValue.serverTimestamp(), "status" to "sent"))
-        batch.commit().addOnFailureListener { fail(it) }
+        post(other, mapOf("text" to caption, "url" to url, "fname" to name, "kind" to (if (image) "image" else "file")))
+    }
+
+    fun sendVoice(other: String, url: String, seconds: Int) {
+        post(other, mapOf("text" to "", "url" to url, "fname" to "voice", "kind" to "voice", "dur" to seconds))
     }
 
     fun ping() {
@@ -256,7 +360,7 @@ object Repo {
     fun typing(other: String) {
         val uid = me?.uid ?: return
         val now = System.currentTimeMillis()
-        if (now - lastTyping < 3000 || other == uid) return
+        if (now - lastTyping < 3000 || other == uid || isGroup(other)) return
         lastTyping = now
         val chat = chatId(other)
         db.collection("chats").document(chat)
@@ -296,8 +400,7 @@ object Repo {
         app.getSharedPreferences("pins", Context.MODE_PRIVATE).edit().putStringSet("ids", pins).apply()
     }
 
-    private fun doc(other: String, id: String) =
-        db.collection("chats").document(chatId(other)).collection("messages").document(id)
+    private fun doc(other: String, id: String) = msgs(other).document(id)
 
     fun edit(other: String, id: String, text: String): Boolean {
         if (me == null) return false
@@ -342,6 +445,9 @@ object Repo {
 
     fun signOut() {
         chatList?.remove(); chatList = null
+        groupList?.remove(); groupList = null
+        groupListeners.values.forEach { it.remove() }; groupListeners.clear(); groupIds.clear()
+        peekListeners.values.forEach { it.remove() }; peekListeners.clear(); names.clear()
         listeners.values.flatten().forEach { it.remove() }
         listeners.clear(); raw.clear(); people.clear(); messages.clear()
         typing.clear(); typingSeen.clear()
