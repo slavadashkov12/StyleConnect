@@ -1,0 +1,133 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>StyleConnect</title>
+<style>
+:root{--bg:#fff;--panel:#fff;--text:#111418;--muted:#7b858f;--accent:#3390ec;--mine:#e3fdd1;--other:#fff;--line:#e8eaed;--wall:#d6e4c9;--input:#f1f3f5;--danger:#e53935}
+@media(prefers-color-scheme:dark){:root{--bg:#17212b;--panel:#1f2c38;--text:#f2f5f7;--muted:#8c9dad;--accent:#5ea8f2;--mine:#2f5c8f;--other:#1f2c38;--line:#2a3947;--wall:#0e1621;--input:#2a3947}}
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);overflow:hidden}
+button{font:inherit;cursor:pointer}a{color:var(--accent)}
+.hidden{display:none!important}.mut{color:var(--muted)}.click{cursor:pointer}.col{display:flex;flex-direction:column;gap:10px}.row{display:flex;gap:10px;align-items:center}
+.err{color:var(--danger);font-size:13px;min-height:1em}
+#login,#profile{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px}
+.logo{width:96px;height:96px;border-radius:50%;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-size:44px;font-weight:700}
+.btn{background:var(--accent);color:#fff;border:0;border-radius:12px;padding:11px 20px;font-weight:600}
+.btn.ghost{background:transparent;color:var(--accent)}.btn.danger,.btn.ghost.danger{color:var(--danger)}
+.f{width:100%;max-width:340px;padding:11px 14px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit}
+textarea.f{resize:none}
+#app{height:100%;display:grid;grid-template-columns:340px 1fr}
+#app.withInfo{grid-template-columns:340px 1fr 330px}
+#side{border-right:1px solid var(--line);display:flex;flex-direction:column;min-width:0;background:var(--panel)}
+#side header{padding:10px 12px;display:flex;align-items:center;gap:8px;border-bottom:1px solid var(--line)}
+#me{flex:1;min-width:0;font-weight:700;line-height:1.2}#me small{display:block;font-weight:400;color:var(--muted)}
+#search{margin:8px 12px;padding:10px 14px;border-radius:20px;border:0;background:var(--input);color:var(--text);font:inherit}
+#list{overflow:auto;flex:1}.none{color:var(--muted);text-align:center;margin-top:40px}
+.chat{display:flex;gap:12px;padding:9px 12px;align-items:center;cursor:pointer}
+.chat:hover,.chat.on{background:var(--input)}
+.chat .t{min-width:0;flex:1}.chat b,.chat small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chat small{color:var(--muted)}.typing{color:var(--accent)!important}
+.chat .r{display:flex;flex-direction:column;align-items:flex-end;gap:4px;min-width:42px}
+.badge{background:var(--accent);color:#fff;border-radius:11px;min-width:22px;padding:0 6px;font-size:12px;text-align:center;line-height:22px}
+.av{border-radius:50%;flex:none;display:flex;align-items:center;justify-content:center;color:#fff;font-weight:700}
+.av.click{cursor:pointer}
+#main{display:flex;flex-direction:column;min-width:0;background:var(--wall);position:relative}
+#head{padding:8px 14px;background:var(--panel);display:flex;gap:12px;align-items:center;border-bottom:1px solid var(--line)}
+#headInfo{display:flex;gap:12px;align-items:center;cursor:pointer;flex:1;min-width:0}
+#head b{display:block}#head small{color:var(--muted)}
+#back{display:none;background:none;border:0;font-size:22px;color:var(--text)}
+#msgs{flex:1;overflow:auto;padding:12px 16px;display:flex;flex-direction:column;gap:3px}
+.day{align-self:center;color:var(--muted);font-size:12px;margin:8px;background:var(--panel);padding:2px 10px;border-radius:10px}
+.m{position:relative;max-width:min(520px,80%);padding:6px 10px;border-radius:16px;background:var(--other);align-self:flex-start;word-wrap:break-word;overflow-wrap:anywhere;white-space:pre-wrap}
+.m.mine{background:var(--mine);align-self:flex-end}
+.m .who{color:var(--accent);font-size:13px;font-weight:600}
+.m .tm{font-size:11px;color:var(--muted);text-align:right;white-space:nowrap}
+.tk{color:var(--muted)}.tk.read{color:var(--accent)}
+.m img{max-width:100%;max-height:320px;border-radius:12px;display:block;cursor:zoom-in}
+.m audio{max-width:100%;height:36px}
+.m .dots{display:none;position:absolute;top:2px;right:6px;cursor:pointer;color:var(--muted);background:var(--panel);border-radius:8px;padding:0 6px}
+.m:hover .dots{display:block}
+.rx{display:flex;flex-wrap:wrap;gap:4px;margin-top:3px}
+.chip{background:var(--input);border-radius:12px;padding:0 8px;font-size:13px;cursor:pointer}.chip.me{outline:1px solid var(--accent)}
+#bar,#blockBar,#editBar,#recBar{background:var(--panel)}
+#bar{display:flex;flex-direction:column}
+#inputs,#recBar{display:flex;gap:8px;padding:8px;align-items:flex-end}
+#recBar{align-items:center}#recBar .dot{color:var(--danger)}
+#editBar{display:flex;gap:10px;align-items:center;padding:6px 14px;border-bottom:1px solid var(--line);font-size:13px}
+#editBar div{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#editBar b{color:var(--accent)}
+#blockBar{padding:12px;text-align:center;color:var(--muted)}
+#text{flex:1;resize:none;max-height:140px;padding:11px 14px;border-radius:22px;border:0;background:var(--input);color:var(--text);font:inherit;outline:0}
+.round{width:40px;height:40px;border-radius:50%;border:0;background:var(--input);font-size:18px;color:var(--text);flex:none}
+.round.send{background:var(--accent);color:#fff}
+#empty{margin:auto;color:var(--muted);background:var(--panel);padding:6px 14px;border-radius:14px}
+#note{color:var(--muted);padding:4px 14px;font-size:13px;min-height:0}#note:empty{display:none}
+#info{border-left:1px solid var(--line);background:var(--panel);overflow:auto}
+.ihead{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line)}
+.pbody{padding:16px;display:flex;flex-direction:column;align-items:center;gap:6px}.pbody>*{max-width:100%}
+.pbody h2{margin:6px 0 0}.kv{align-self:stretch;margin-top:8px}.kv small{color:var(--muted);display:block}
+.actions{display:flex;flex-wrap:wrap;gap:6px;justify-content:center;margin:10px 0}
+.sec{align-self:stretch;color:var(--accent);font-weight:600;margin-top:14px}
+.grid{align-self:stretch;display:grid;grid-template-columns:repeat(3,1fr);gap:4px}.grid img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:6px;cursor:zoom-in}
+.frow{align-self:stretch;padding:6px 0;text-decoration:none;color:var(--text);display:block}
+.member{align-self:stretch;display:flex;align-items:center;gap:6px;padding:4px 0}
+.menu{position:fixed;z-index:20;background:var(--panel);border-radius:12px;box-shadow:0 6px 28px #0004;padding:4px;min-width:190px}
+.mi{padding:8px 12px;border-radius:8px;cursor:pointer}.mi:hover{background:var(--input)}.mi.danger{color:var(--danger)}
+.rxrow{display:flex;gap:2px;padding:4px;font-size:22px}.rxrow span{cursor:pointer;padding:2px 4px;border-radius:8px}.rxrow span:hover{background:var(--input)}
+.emojis{display:grid;grid-template-columns:repeat(8,1fr);min-width:0;width:300px;font-size:22px}.emojis span{cursor:pointer;text-align:center;border-radius:8px}.emojis span:hover{background:var(--input)}
+.veil{position:fixed;inset:0;background:#0006;z-index:30;display:flex;align-items:center;justify-content:center;padding:16px}
+.card{background:var(--panel);border-radius:16px;padding:20px;width:min(380px,100%);max-height:92vh;overflow:auto}.card h3{margin:0 0 12px}
+.btns{display:flex;justify-content:flex-end;gap:6px;margin-top:14px}
+#zoom{position:fixed;inset:0;background:#000d;display:flex;align-items:center;justify-content:center;z-index:40;overflow:hidden}
+#zoom img{max-width:96vw;max-height:96vh;transition:transform .08s}
+#zoomX{position:absolute;top:14px;right:18px;color:#fff;background:#0006}
+@media(max-width:900px){#app.withInfo{grid-template-columns:340px 1fr}#info{position:fixed;right:0;top:0;bottom:0;width:min(330px,100%);z-index:10}}
+@media(max-width:760px){#app,#app.withInfo{grid-template-columns:1fr}#main{display:none}#app.inchat #side{display:none}#app.inchat #main{display:flex}#back{display:block}}
+</style>
+</head>
+<body>
+<div id="login" class="hidden">
+  <div class="logo">S</div><h1 style="margin:0">StyleConnect</h1>
+  <button class="btn" id="google">Войти через Google</button>
+  <div id="loginErr" class="err" style="max-width:360px;text-align:center"></div>
+</div>
+<div id="profile" class="hidden">
+  <div class="logo">S</div><h2 style="margin:0">Ваш профиль</h2>
+  <input class="f" id="pName" placeholder="Имя" maxlength="60">
+  <input class="f" id="pHandle" placeholder="@имя" maxlength="21">
+  <button class="btn" id="pSave">Готово</button>
+  <button class="btn ghost" id="pOut">Выйти</button>
+  <div id="pErr" class="err"></div>
+</div>
+<div id="app" class="hidden">
+  <aside id="side">
+    <header><button class="round" id="menuBtn" title="Меню">☰</button><div id="me"></div></header>
+    <input id="search" placeholder="Поиск. Чтобы найти человека — @имя и Enter">
+    <div id="note"></div>
+    <div id="list"></div>
+  </aside>
+  <section id="main">
+    <div id="empty">Выберите чат</div>
+    <div id="head" class="hidden"><button id="back">←</button><div id="headInfo"><div class="av" id="hav" style="width:40px;height:40px"></div><div><b id="hname"></b><small id="hsub"></small></div></div></div>
+    <div id="msgs" class="hidden"></div>
+    <div id="blockBar" class="hidden"></div>
+    <div id="bar" class="hidden">
+      <div id="editBar" class="hidden"><b>✏️ Изменить</b><div id="editTxt"></div><button class="round" id="editX">✕</button></div>
+      <div id="inputs">
+        <button class="round" id="attach" title="Фото или файл">📎</button>
+        <input type="file" id="file" class="hidden">
+        <button class="round" id="emoji" title="Эмодзи">🙂</button>
+        <textarea id="text" rows="1" placeholder="Сообщение"></textarea>
+        <button class="round" id="mic" title="Голосовое сообщение">🎤</button>
+        <button class="round send" id="send" title="Отправить (Enter)">➤</button>
+      </div>
+      <div id="recBar" class="hidden"><button class="round" id="recX" title="Отмена">✕</button><span class="dot">●</span><b id="recTime">0:00</b><span style="flex:1"></span><button class="round send" id="recSend">➤</button></div>
+    </div>
+  </section>
+  <aside id="info" class="hidden"></aside>
+</div>
+<div id="zoom" class="hidden"><button class="round" id="zoomX">✕</button><img alt=""></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>
