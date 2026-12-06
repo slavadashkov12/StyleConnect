@@ -1,0 +1,327 @@
+package com.styleconnect.app
+
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import com.google.firebase.FirebaseNetworkException
+import com.google.firebase.FirebaseTooManyRequestsException
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.firestore.DocumentSnapshot
+import com.google.firebase.firestore.FieldValue
+import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.ListenerRegistration
+import com.google.firebase.firestore.MetadataChanges
+import com.google.firebase.firestore.SetOptions
+import javax.crypto.spec.SecretKeySpec
+
+enum class Step { LOADING, SIGNED_OUT, PROFILE, READY }
+
+data class Person(val uid: String, val name: String, val handle: String, val key: String, val keyChanged: Boolean, val bio: String = "",
+    val seen: Long = 0L, val blocked: List<String> = emptyList())
+
+/** status: pending, sent, delivered or read */
+data class Message(val id: String, val text: String, val mine: Boolean, val time: Long, val status: String,
+    val edited: Boolean = false, val reactions: String = "",
+    val url: String = "", val image: Boolean = false, val fname: String = "")
+
+/** All Firebase work. Callbacks arrive on the main thread. */
+object Repo {
+    private lateinit var app: Context
+    private val auth get() = FirebaseAuth.getInstance()
+    private val db get() = FirebaseFirestore.getInstance()
+
+    val typing = mutableStateMapOf<String, Long>()
+    private val typingSeen = HashMap<String, Long>()
+    private var lastTyping = 0L
+    var pins by mutableStateOf(setOf<String>())
+    var step by mutableStateOf(Step.LOADING)
+    var info by mutableStateOf("")
+    var busy by mutableStateOf(false)
+    var me by mutableStateOf<Person?>(null)
+    val people = mutableStateMapOf<String, Person>()
+    val messages = mutableStateMapOf<String, List<Message>>()
+    private var vault: KeyVault? = null
+    private var viewing: String? = null
+    private var chatList: ListenerRegistration? = null
+    private val listeners = HashMap<String, List<ListenerRegistration>>()
+    private val raw = HashMap<String, List<DocumentSnapshot>>()
+
+    fun start(context: Context) {
+        if (::app.isInitialized) return
+        app = context.applicationContext
+        auth.setLanguageCode("ru")
+        pins = app.getSharedPreferences("pins", Context.MODE_PRIVATE).getStringSet("ids", emptySet()).orEmpty().toSet()
+        check()
+    }
+
+    private fun fail(e: Exception) {
+        busy = false
+        info = when (e) {
+            is FirebaseNetworkException -> "Нет связи с сервером. Проверьте интернет"
+            is FirebaseTooManyRequestsException -> "Слишком много попыток. Попробуйте позже"
+            else -> "Ошибка: " + e.localizedMessage
+        }
+    }
+
+    private fun check() {
+        val user = auth.currentUser
+        if (user == null) { step = Step.SIGNED_OUT; return }
+        if (!user.isEmailVerified) { auth.signOut(); step = Step.SIGNED_OUT; return }
+        step = Step.LOADING
+        db.collection("users").document(user.uid).get()
+            .addOnSuccessListener { doc ->
+                busy = false
+                if (!doc.exists()) step = Step.PROFILE else enter(user.uid, doc)
+            }
+            .addOnFailureListener { fail(it) }
+    }
+
+    fun retry() { info = ""; check() }
+
+    fun signInWithGoogle(idToken: String) {
+        busy = true; info = ""
+        auth.signInWithCredential(GoogleAuthProvider.getCredential(idToken, null))
+            .addOnSuccessListener { busy = false; check() }
+            .addOnFailureListener { fail(it) }
+    }
+
+    fun createProfile(name: String, handle: String) {
+        val uid = auth.currentUser?.uid ?: return
+        val nick = handle.trim().removePrefix("@").lowercase()
+        if (name.isBlank()) { info = "Введите имя"; return }
+        if (!nick.matches(Regex("[a-z0-9_]{3,20}"))) { info = "@имя: 3–20 латинских букв, цифр или _"; return }
+        busy = true; info = ""
+        val key = KeyVault(app, uid).publicKey
+        val batch = db.batch()
+        batch.set(db.collection("users").document(uid),
+            mapOf("name" to name.trim().take(60), "handle" to nick, "key" to key, "bio" to ""))
+        batch.set(db.collection("handles").document(nick), mapOf("uid" to uid))
+        batch.commit()
+            .addOnSuccessListener { check() }
+            .addOnFailureListener { busy = false; info = "Это @имя занято или нет доступа" }
+    }
+
+    fun updateProfile(name: String, handle: String, bio: String) {
+        val old = me ?: return
+        val nick = handle.trim().removePrefix("@").lowercase()
+        if (name.isBlank()) { info = "Введите имя"; return }
+        if (!nick.matches(Regex("[a-z0-9_]{3,20}"))) { info = "@имя: 3–20 латинских букв, цифр или _"; return }
+        busy = true; info = ""
+        val newName = name.trim().take(60)
+        val newBio = bio.trim().take(140)
+        val batch = db.batch()
+        batch.update(db.collection("users").document(old.uid),
+            mapOf<String, Any>("name" to newName, "handle" to nick, "bio" to newBio))
+        if (nick != old.handle) {
+            batch.delete(db.collection("handles").document(old.handle))
+            batch.set(db.collection("handles").document(nick), mapOf("uid" to old.uid))
+        }
+        batch.commit()
+            .addOnSuccessListener { busy = false; me = old.copy(name = newName, handle = nick, bio = newBio); info = "Сохранено" }
+            .addOnFailureListener { busy = false; info = "Не сохранено: @имя занято или нет доступа" }
+    }
+
+    private fun enter(uid: String, doc: DocumentSnapshot) {
+        val keys = try { KeyVault(app, uid) } catch (e: Exception) { fail(e); return }
+        vault = keys
+        // After a reinstall the phone has a new key; older messages stay unreadable.
+        if (doc.getString("key") != keys.publicKey) doc.reference.update("key", keys.publicKey)
+        me = Person(uid, doc.getString("name").orEmpty(), doc.getString("handle").orEmpty(), keys.publicKey, false, doc.getString("bio").orEmpty(),
+            0L, (doc.get("blocked") as? List<*>).orEmpty().filterIsInstance<String>())
+        step = Step.READY
+        watch(uid)
+        chatList = db.collection("chats").whereArrayContains("members", uid).addSnapshotListener { snap, error ->
+            if (error != null) info = "Нет доступа к чатам: " + error.code
+            snap?.documents?.forEach { chat ->
+                val members = (chat.get("members") as? List<*>).orEmpty().filterIsInstance<String>()
+                val other = members.firstOrNull { it != uid } ?: return@forEach
+                watch(other)
+                val t = (chat.get("typing") as? Map<*, *>)?.get(other) as? Long
+                if (t != null) {
+                    val before = typingSeen.put(other, t)
+                    if (before != null && before != t) typing[other] = System.currentTimeMillis()
+                }
+            }
+        }
+    }
+
+    fun chatId(other: String) = listOf(me!!.uid, other).sorted().joinToString("_")
+
+    /** Follows the profile and the messages of one conversation. */
+    fun watch(other: String) {
+        if (listeners.containsKey(other)) return
+        val chat = chatId(other)
+        val profile = db.collection("users").document(other).addSnapshotListener { doc, _ ->
+            if (doc == null || !doc.exists()) return@addSnapshotListener
+            val key = doc.getString("key").orEmpty()
+            val known = app.getSharedPreferences("peers", Context.MODE_PRIVATE)
+            val first = known.getString(other, null)
+            if (first == null) known.edit().putString(other, key).apply()
+            val self = other == me?.uid
+            people[other] = Person(other, if (self) "Избранное" else doc.getString("name").orEmpty(),
+                doc.getString("handle").orEmpty(), key, !self && first != null && first != key,
+                doc.getString("bio").orEmpty(), doc.getTimestamp("seen")?.toDate()?.time ?: 0L,
+                (doc.get("blocked") as? List<*>).orEmpty().filterIsInstance<String>())
+            decrypt(other)
+        }
+        val list = db.collection("chats").document(chat).collection("messages").orderBy("time").limitToLast(100)
+            .addSnapshotListener(MetadataChanges.INCLUDE) { snap, _ ->
+                if (snap == null) return@addSnapshotListener
+                raw[other] = snap.documents
+                decrypt(other)
+                if (!snap.metadata.isFromCache) mark(other)
+            }
+        listeners[other] = listOf(profile, list)
+    }
+
+    private fun key(other: String): SecretKeySpec? {
+        val theirs = people[other]?.key ?: return null
+        val mine = vault ?: return null
+        return try { E2E.chatKey(mine.privateKey, theirs, chatId(other)) } catch (_: Exception) { null }
+    }
+
+    private fun decrypt(other: String) {
+        // The key is only needed for messages sent before cloud chats.
+        val key = key(other)
+        val chat = chatId(other)
+        val uid = me?.uid ?: return
+        messages[other] = raw[other].orEmpty().map { d ->
+            val from = d.getString("from").orEmpty()
+            val text = d.getString("text") ?: try {
+                E2E.open(key!!, d.getString("iv")!!, d.getString("data")!!, "$chat|$from|${d.id}")
+            } catch (_: Exception) { "🔒 Старое сообщение недоступно" }
+            val time = d.getTimestamp("time", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.time ?: 0L
+            val status = if (d.metadata.hasPendingWrites() && from == uid) "pending" else d.getString("status") ?: "sent"
+            val reactions = (d.get("reactions") as? Map<*, *>)?.values?.joinToString(" ").orEmpty()
+            Message(d.id, text, from == uid, time, status, d.getBoolean("edited") == true, reactions,
+                d.getString("url").orEmpty(), d.getString("kind") == "image", d.getString("fname").orEmpty())
+        }
+    }
+
+    /** Tells the author that a message arrived or was read. */
+    private fun mark(other: String) {
+        val uid = me?.uid ?: return
+        val next = if (viewing == other) "read" else "delivered"
+        raw[other].orEmpty().forEach { d ->
+            val status = d.getString("status")
+            if (d.getString("from") != uid && status != "read" && status != next) d.reference.update("status", next)
+        }
+    }
+
+    fun view(other: String?) {
+        viewing = other
+        if (other != null) mark(other)
+    }
+
+    /** Works offline too: Firestore keeps the message and sends it later. */
+    fun send(other: String, text: String): Boolean {
+        val uid = me?.uid ?: return false
+        val chat = chatId(other)
+        val chatRef = db.collection("chats").document(chat)
+        val message = chatRef.collection("messages").document()
+        val batch = db.batch()
+        batch.set(chatRef, mapOf("members" to chat.split("_"), "updated" to FieldValue.serverTimestamp()), SetOptions.merge())
+        batch.set(message, mapOf("from" to uid, "text" to text,
+            "time" to FieldValue.serverTimestamp(), "status" to "sent"))
+        batch.commit().addOnFailureListener { fail(it) }
+        return true
+    }
+
+    fun sendFile(other: String, url: String, name: String, image: Boolean, caption: String) {
+        val uid = me?.uid ?: return
+        val chat = chatId(other)
+        val chatRef = db.collection("chats").document(chat)
+        val message = chatRef.collection("messages").document()
+        val batch = db.batch()
+        batch.set(chatRef, mapOf("members" to chat.split("_"), "updated" to FieldValue.serverTimestamp()), SetOptions.merge())
+        batch.set(message, mapOf("from" to uid, "text" to caption, "url" to url, "fname" to name,
+            "kind" to (if (image) "image" else "file"), "time" to FieldValue.serverTimestamp(), "status" to "sent"))
+        batch.commit().addOnFailureListener { fail(it) }
+    }
+
+    fun ping() {
+        val uid = me?.uid ?: return
+        db.collection("users").document(uid).update("seen", FieldValue.serverTimestamp())
+    }
+
+    /** Tells the other person we are typing, at most once every 3 seconds. */
+    fun typing(other: String) {
+        val uid = me?.uid ?: return
+        val now = System.currentTimeMillis()
+        if (now - lastTyping < 3000 || other == uid) return
+        lastTyping = now
+        val chat = chatId(other)
+        db.collection("chats").document(chat)
+            .set(mapOf("members" to chat.split("_"), "typing" to mapOf(uid to now)), SetOptions.merge())
+    }
+
+    fun block(other: String, on: Boolean) {
+        val m = me ?: return
+        db.collection("users").document(m.uid)
+            .update("blocked", if (on) FieldValue.arrayUnion(other) else FieldValue.arrayRemove(other))
+            .addOnFailureListener { fail(it) }
+        me = m.copy(blocked = if (on) m.blocked + other else m.blocked - other)
+    }
+
+    fun togglePin(other: String) {
+        pins = if (other in pins) pins - other else pins + other
+        app.getSharedPreferences("pins", Context.MODE_PRIVATE).edit().putStringSet("ids", pins).apply()
+    }
+
+    private fun doc(other: String, id: String) =
+        db.collection("chats").document(chatId(other)).collection("messages").document(id)
+
+    fun edit(other: String, id: String, text: String): Boolean {
+        if (me == null) return false
+        doc(other, id).update(mapOf<String, Any>("text" to text, "edited" to true,
+            "iv" to FieldValue.delete(), "data" to FieldValue.delete()))
+            .addOnFailureListener { fail(it) }
+        return true
+    }
+
+    fun delete(other: String, id: String) {
+        doc(other, id).delete().addOnFailureListener { fail(it) }
+    }
+
+    /** The same reaction a second time removes it. */
+    fun react(other: String, id: String, emoji: String) {
+        val uid = me?.uid ?: return
+        val old = (raw[other]?.firstOrNull { it.id == id }?.get("reactions") as? Map<*, *>)?.get(uid)
+        val value: Any = if (old == emoji) FieldValue.delete() else emoji
+        doc(other, id).update("reactions.$uid", value).addOnFailureListener { fail(it) }
+    }
+
+    fun find(handle: String, found: (String) -> Unit) {
+        val login = handle.trim().removePrefix("@").lowercase()
+        if (!login.matches(Regex("[a-z0-9_]{3,20}"))) { info = "Такого @имени нет"; return }
+        info = "Ищу…"
+        db.collection("handles").document(login).get()
+            .addOnSuccessListener { doc ->
+                val uid = doc.getString("uid")
+                if (uid == null) info = "Пользователь не найден"
+                else if (uid == me?.uid) { info = ""; watch(uid); found(uid) }
+                else { info = ""; watch(uid); found(uid) }
+            }
+            .addOnFailureListener { fail(it) }
+    }
+
+    /** The user has compared the safety code and accepts the new key. */
+    fun trust(other: String) {
+        val p = people[other] ?: return
+        app.getSharedPreferences("peers", Context.MODE_PRIVATE).edit().putString(other, p.key).apply()
+        people[other] = p.copy(keyChanged = false)
+    }
+
+    fun signOut() {
+        chatList?.remove(); chatList = null
+        listeners.values.flatten().forEach { it.remove() }
+        listeners.clear(); raw.clear(); people.clear(); messages.clear()
+        typing.clear(); typingSeen.clear()
+        me = null; vault = null; viewing = null; info = ""
+        auth.signOut()
+        step = Step.SIGNED_OUT
+    }
+}
