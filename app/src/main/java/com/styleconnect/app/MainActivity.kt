@@ -2,7 +2,19 @@ package com.styleconnect.app
 
 import android.content.pm.PackageManager
 import android.os.Build
+import android.content.Intent
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Bundle
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
+import java.net.URL
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -17,7 +29,9 @@ import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import kotlinx.coroutines.launch
 import java.security.MessageDigest
 import androidx.compose.foundation.background
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -33,6 +47,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -60,6 +76,20 @@ private val Dark = darkColorScheme(
 
 private val AvatarColors = listOf(0xFFE17076, 0xFF7BC862, 0xFF65AADD, 0xFFA695E7, 0xFFEE7AAE, 0xFF6EC9CB, 0xFFFAA774)
 
+private val Emojis = ("😀 😁 😂 🤣 😊 😍 😘 😎 🤔 😐 🙄 😴 😢 😭 😡 😱 🥳 🤝 👍 👎 👌 🙏 👏 💪 " +
+    "❤️ 💔 🔥 ✨ 🎉 🎁 ✅ ❌").split(" ")
+private val Reactions = listOf("👍", "👎", "❤️", "🔥", "🎉", "😂", "😮", "😢", "😡", "🙏", "👏", "🤔")
+
+private fun preview(m: Message) = when {
+    m.url.isEmpty() -> m.text
+    m.image -> "📷 Фото" + if (m.text.isNotEmpty()) ": " + m.text else ""
+    else -> "📎 " + m.fname
+}
+
+private fun thumb(url: String) = url.replace("/upload/", "/upload/w_700,q_auto/")
+
+private fun day(time: Long) = SimpleDateFormat("d MMMM yyyy", Locale("ru")).format(Date(time))
+
 private fun clock(time: Long) = SimpleDateFormat("HH:mm", Locale("ru")).format(Date(time))
 
 class MainActivity : ComponentActivity() {
@@ -75,6 +105,9 @@ class MainActivity : ComponentActivity() {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     val chat = open
+                    LaunchedEffect(inForeground, Repo.step) {
+                        while (inForeground && Repo.step == Step.READY) { Repo.ping(); delay(60000) }
+                    }
                     LaunchedEffect(chat, inForeground, Repo.step) { Repo.view(if (inForeground) chat else null) }
                     when (Repo.step) {
                         Step.LOADING -> Page("StyleConnect", Repo.info.ifEmpty { "Подключаюсь…" }) {
@@ -276,12 +309,18 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @OptIn(ExperimentalFoundationApi::class)
     @Composable
     private fun Chats() {
         var search by remember { mutableStateOf("") }
         val me = Repo.me ?: return
         val colors = MaterialTheme.colorScheme
-        val list = Repo.people.values.sortedByDescending { Repo.messages[it.uid]?.lastOrNull()?.time ?: 0L }
+        val q = search.trim().lowercase().removePrefix("@")
+        val list = Repo.people.values
+            .filter { p -> q.isEmpty() || p.name.lowercase().contains(q) || p.handle.contains(q) ||
+                Repo.messages[p.uid].orEmpty().any { it.text.lowercase().contains(q) } }
+            .sortedWith(compareByDescending<Person> { it.uid in Repo.pins }
+                .thenByDescending { Repo.messages[it.uid]?.lastOrNull()?.time ?: 0L })
         Column(Modifier.fillMaxSize().imePadding()) {
             Bar {
                 Column(Modifier.weight(1f).padding(start = 8.dp)) {
@@ -296,7 +335,7 @@ class MainActivity : ComponentActivity() {
                 }) { Text("Найти") }
             }
             if (Repo.info.isNotEmpty()) Text(Repo.info, Modifier.padding(horizontal = 16.dp), color = colors.onSurfaceVariant)
-            if (list.isEmpty()) Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
+            if (q.isEmpty() && list.all { it.uid == me.uid }) Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.padding(32.dp)) {
                     Box(Modifier.size(120.dp).background(colors.surfaceVariant, CircleShape), Alignment.Center) {
@@ -310,17 +349,18 @@ class MainActivity : ComponentActivity() {
                     val history = Repo.messages[p.uid].orEmpty()
                     val last = history.lastOrNull()
                     val unread = history.count { !it.mine && it.status != "read" }
-                    Row(Modifier.fillMaxWidth().clickable { Repo.info = ""; open = p.uid }
+                    Row(Modifier.fillMaxWidth().combinedClickable(onClick = { Repo.info = ""; open = p.uid }, onLongClick = { Repo.togglePin(p.uid) })
                         .padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                         Avatar(p.name, 54)
                         Column(Modifier.weight(1f).padding(start = 12.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(p.name, Modifier.weight(1f), fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                if (p.uid in Repo.pins) Text("📌 ", fontSize = 12.sp)
                                 if (last != null) Text(clock(last.time), fontSize = 12.sp, color = colors.onSurfaceVariant)
                             }
                             Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                                Text(last?.text ?: ("@" + p.handle), Modifier.weight(1f), fontSize = 15.sp, maxLines = 1,
+                                Text(last?.let { preview(it) } ?: ("@" + p.handle), Modifier.weight(1f), fontSize = 15.sp, maxLines = 1,
                                     overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant)
                                 if (unread > 0) Text(unread.toString(), color = colors.onPrimary, fontSize = 12.sp,
                                     modifier = Modifier.background(colors.primary, CircleShape)
@@ -337,9 +377,28 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Chat(other: String) {
         var draft by remember(other) { mutableStateOf("") }
-        var showCode by remember(other) { mutableStateOf(false) }
+        var selected by remember(other) { mutableStateOf<Message?>(null) }
+        var replying by remember(other) { mutableStateOf<Message?>(null) }
+        var editing by remember(other) { mutableStateOf<Message?>(null) }
+        var emojiPanel by remember(other) { mutableStateOf(false) }
+        val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            if (uri != null) {
+                if (!Cloud.ready) Repo.info = "Загрузка файлов пока не настроена"
+                else {
+                    Repo.info = "Загружаю…"
+                    Cloud.upload(this@MainActivity, uri) { r, err ->
+                        if (r == null) Repo.info = err ?: "Не удалось загрузить"
+                        else { Repo.info = ""; Repo.sendFile(other, r.url, r.name, r.image, "") }
+                    }
+                }
+            }
+        }
+        val clipboard = LocalClipboardManager.current
         val person = Repo.people[other]
-        val me = Repo.me ?: return
+        val myId = Repo.me?.uid
+        val iBlocked = Repo.me?.blocked?.contains(other) == true
+        val blockedMe = myId != null && person?.blocked?.contains(myId) == true
+        val now by produceState(System.currentTimeMillis()) { while (true) { delay(1000); value = System.currentTimeMillis() } }
         val history = Repo.messages[other].orEmpty().asReversed()
         val colors = MaterialTheme.colorScheme
         val wallpaper = if (isSystemInDarkTheme()) Color(0xFF0E1621) else Color(0xFFD6E4C9)
@@ -351,44 +410,138 @@ class MainActivity : ComponentActivity() {
                 Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
                     Text(person?.name ?: "Загрузка…", fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (person != null) Text("@" + person.handle, fontSize = 13.sp, color = colors.onSurfaceVariant)
+                    if (person != null) {
+                        val typingNow = now - (Repo.typing[other] ?: 0L) < 5000
+                        val status = when {
+                            other == myId -> "Ваши заметки"
+                            typingNow -> "печатает…"
+                            person.seen > 0 && now - person.seen < 120000 -> "в сети"
+                            person.seen > 0 -> "был(а) " + (if (day(person.seen) == day(now)) "в " + clock(person.seen) else day(person.seen))
+                            else -> "@" + person.handle
+                        }
+                        Text(status, fontSize = 13.sp, color = if (typingNow || status == "в сети") colors.primary else colors.onSurfaceVariant)
+                    }
                 }
-                TextButton(enabled = person != null, onClick = { showCode = true }) { Text("🔒", fontSize = 18.sp) }
-            }
-            if (person?.keyChanged == true) Surface(color = colors.surface) {
-                TextButton(onClick = { showCode = true }, modifier = Modifier.fillMaxWidth()) {
-                    Text("⚠ Ключ собеседника изменился. Сверьте код", color = colors.error)
+                if (person != null && other != myId) TextButton(onClick = { Repo.block(other, !iBlocked) }) {
+                    Text(if (iBlocked) "Разблок." else "⛔")
                 }
             }
             if (Repo.info.isNotEmpty()) Text(Repo.info, Modifier.fillMaxWidth().background(colors.surface).padding(horizontal = 16.dp))
             LazyColumn(Modifier.weight(1f).padding(horizontal = 8.dp), reverseLayout = true) {
-                items(history, key = { it.id }) { Bubble(it) }
+                items(history.size, key = { history[it].id }) { i ->
+                    val m = history[i]
+                    val older = history.getOrNull(i + 1)
+                    Column(Modifier.fillMaxWidth()) {
+                        if (older == null || day(older.time) != day(m.time))
+                            Text(day(m.time), Modifier.align(Alignment.CenterHorizontally).padding(8.dp)
+                                .background(colors.surface, CircleShape).padding(horizontal = 12.dp, vertical = 4.dp),
+                                fontSize = 12.sp, color = colors.onSurfaceVariant)
+                        Bubble(m) { selected = m }
+                    }
+                }
+            }
+            if (iBlocked || blockedMe) Text(
+                if (iBlocked) "Вы заблокировали этого пользователя" else "Пользователь ограничил сообщения",
+                Modifier.fillMaxWidth().background(colors.surface).padding(8.dp),
+                textAlign = TextAlign.Center, color = colors.onSurfaceVariant)
+            val context = editing ?: replying
+            if (context != null) Surface(color = colors.surface) {
+                Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text((if (editing != null) "✏ " else "↩ ") + context.text, Modifier.weight(1f), maxLines = 1,
+                        overflow = TextOverflow.Ellipsis, color = colors.primary)
+                    TextButton(onClick = {
+                        if (editing != null) draft = ""
+                        editing = null; replying = null
+                    }) { Text("✕") }
+                }
             }
             Surface(color = colors.surface) {
-                Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(8.dp), verticalAlignment = Alignment.Bottom) {
-                    Input(draft, { draft = it.take(4000) }, "Сообщение", Modifier.weight(1f), 5)
+                Row(Modifier.fillMaxWidth().then(if (emojiPanel) Modifier else Modifier.navigationBarsPadding()).padding(8.dp),
+                    verticalAlignment = Alignment.Bottom) {
+                    TextButton(onClick = { picker.launch("*/*") }, enabled = !iBlocked && !blockedMe) { Text("📎", fontSize = 22.sp) }
+                    TextButton(onClick = { emojiPanel = !emojiPanel }) { Text("🙂", fontSize = 24.sp) }
+                    Input(draft, { draft = it.take(4000); if (it.isNotEmpty()) Repo.typing(other) }, "Сообщение", Modifier.weight(1f), 5)
                     Spacer(Modifier.width(8.dp))
-                    val ready = person != null && draft.isNotBlank()
+                    val ready = person != null && draft.isNotBlank() && !iBlocked && !blockedMe
                     Box(Modifier.size(52.dp).clip(CircleShape)
                         .background(if (ready) colors.primary else colors.surfaceVariant)
-                        .clickable(enabled = ready) { if (Repo.send(other, draft.trim())) draft = "" },
+                        .clickable(enabled = ready) {
+                            val edit = editing
+                            val quote = replying?.let { "↩ " + it.text.replace('\n', ' ').take(60) + "\n" }.orEmpty()
+                            val done = if (edit != null) Repo.edit(other, edit.id, draft.trim())
+                                else Repo.send(other, quote + draft.trim())
+                            if (done) { draft = ""; editing = null; replying = null }
+                        },
                         contentAlignment = Alignment.Center) {
                         Text("➤", fontSize = 22.sp, color = if (ready) colors.onPrimary else colors.onSurfaceVariant)
                     }
                 }
             }
+            if (emojiPanel) Surface(color = colors.surface) {
+                LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding().height(180.dp)) {
+                    items(Emojis.chunked(8)) { line ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            line.forEach { emoji ->
+                                Text(emoji, Modifier.clickable { draft = (draft + emoji).take(4000) }.padding(7.dp),
+                                    fontSize = 24.sp)
+                            }
+                        }
+                    }
+                }
+            }
         }
-        if (showCode && person != null) AlertDialog(
-            onDismissRequest = { showCode = false },
-            title = { Text("Код безопасности") },
-            text = { Text(E2E.safetyCode(me.key, person.key) + "\n\nСравните с кодом собеседника.") },
-            confirmButton = { TextButton(onClick = { Repo.trust(other); showCode = false }) { Text("Коды совпали") } },
-            dismissButton = { TextButton(onClick = { showCode = false }) { Text("Закрыть") } }
-        )
+        selected?.let { m ->
+            AlertDialog(
+                onDismissRequest = { selected = null },
+                title = {
+                    Column {
+                        Reactions.chunked(6).forEach { line ->
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                line.forEach { emoji ->
+                                    Text(emoji, Modifier.clickable { Repo.react(other, m.id, emoji); selected = null }
+                                        .padding(4.dp), fontSize = 22.sp)
+                                }
+                            }
+                        }
+                    }
+                },
+                text = {
+                    Column {
+                        TextButton(onClick = { replying = m; editing = null; selected = null }) { Text("Ответить") }
+                        TextButton(onClick = { clipboard.setText(AnnotatedString(m.text)); selected = null }) { Text("Копировать") }
+                        if (m.mine) {
+                            TextButton(onClick = { editing = m; replying = null; draft = m.text; selected = null }) {
+                                Text("Изменить")
+                            }
+                            TextButton(onClick = { Repo.delete(other, m.id); selected = null }) {
+                                Text("Удалить у всех", color = colors.error)
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { selected = null }) { Text("Закрыть") } }
+            )
+        }
     }
 
     @Composable
-    private fun Bubble(m: Message) {
+    private fun AttachedImage(url: String) {
+        val bitmap by produceState<android.graphics.Bitmap?>(null, url) {
+            value = withContext(Dispatchers.IO) {
+                try { URL(thumb(url)).openStream().use { BitmapFactory.decodeStream(it) } } catch (_: Exception) { null }
+            }
+        }
+        val b = bitmap
+        if (b == null) Box(Modifier.size(200.dp, 140.dp).background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp)))
+        else Image(b.asImageBitmap(), null,
+            Modifier.widthIn(max = 260.dp).clip(RoundedCornerShape(12.dp))
+                .clickable { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) },
+            contentScale = ContentScale.FillWidth)
+    }
+
+    @OptIn(ExperimentalFoundationApi::class)
+    @Composable
+    private fun Bubble(m: Message, menu: () -> Unit) {
         val colors = MaterialTheme.colorScheme
         val shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp,
             bottomStart = if (m.mine) 18.dp else 4.dp, bottomEnd = if (m.mine) 4.dp else 18.dp)
@@ -397,8 +550,15 @@ class MainActivity : ComponentActivity() {
             contentAlignment = if (m.mine) Alignment.CenterEnd else Alignment.CenterStart) {
             Column(Modifier.widthIn(max = 300.dp)
                 .background(if (m.mine) colors.primaryContainer else colors.surface, shape)
+                .combinedClickable(onClick = {}, onLongClick = menu)
                 .padding(horizontal = 12.dp, vertical = 7.dp)) {
-                Text(m.text, color = textColor, fontSize = 16.sp)
+                if (m.url.isNotEmpty()) {
+                    if (m.image) AttachedImage(m.url) else Text("📎 " + m.fname, color = colors.primary,
+                        modifier = Modifier.clickable { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(m.url))) }
+                            .padding(vertical = 4.dp))
+                }
+                if (m.text.isNotEmpty()) Text(m.text, color = textColor, fontSize = 16.sp)
+                if (m.reactions.isNotEmpty()) Text(m.reactions, fontSize = 16.sp)
                 val mark = if (!m.mine) "" else when (m.status) {
                     "pending" -> " 🕓"
                     "sent" -> " ✓"
@@ -406,7 +566,7 @@ class MainActivity : ComponentActivity() {
                     else -> " ✓✓"
                 }
                 val markColor = if (m.mine && m.status == "read") Color(0xFF39A83B) else textColor.copy(alpha = 0.55f)
-                Text(clock(m.time) + mark, fontSize = 11.sp, color = markColor,
+                Text((if (m.edited) "изменено " else "") + clock(m.time) + mark, fontSize = 11.sp, color = markColor,
                     modifier = Modifier.align(Alignment.End))
             }
         }
