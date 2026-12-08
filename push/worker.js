@@ -106,11 +106,16 @@ async function notify(env, req) {
       tokens++;
       const r = await fetch(`https://fcm.googleapis.com/v1/projects/${project}/messages:send`, {
         method: "POST", headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
-        body: JSON.stringify({ message: { token: t, notification: { title, body: text }, data: { from: isGroup ? chat : uid },
+        body: JSON.stringify({ message: { token: t, notification: { title, body: text }, data: { open: isGroup ? chat : uid },
           android: { priority: "HIGH", notification: { channel_id: "messages" } } } })
       });
       if (r.ok) sent++;
-      else { errs.push(r.status + " " + (await r.text()).replace(/\s+/g, " ").slice(0, 160)); if (r.status === 404 || r.status === 400) dead.push(t); }
+      else {
+        const raw = await r.text(); let msg = raw;
+        try { const e = JSON.parse(raw).error; msg = (e.status || "") + ": " + (e.message || ""); } catch (x) {}
+        errs.push(r.status + " " + msg.replace(/\s+/g, " ").slice(0, 220));
+        if (r.status === 404 || /UNREGISTERED|NOT_FOUND/.test(raw)) dead.push(t);
+      }
     }
     if (dead.length) {
       await fetch(`https://firestore.googleapis.com/v1/projects/${project}/databases/(default)/documents:commit`, {

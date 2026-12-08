@@ -143,7 +143,7 @@ class MainActivity : ComponentActivity() {
             checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
             askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         contactsAllowed = checkSelfPermission(android.Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
-        intent.getStringExtra("from")?.let { open = it }
+        intent.getStringExtra("open")?.let { open = it }
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -172,7 +172,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        intent.getStringExtra("from")?.let { open = it }
+        intent.getStringExtra("open")?.let { open = it }
     }
 
     private fun loadContacts() {
