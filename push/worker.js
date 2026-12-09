@@ -100,7 +100,7 @@ async function notify(env, req) {
   let sent = 0, tokens = 0, errs = [];
   for (const rid of to) {
     const u = await getDoc(project, token, "users/" + rid);
-    if (!u || (u.blocked || []).includes(uid)) continue;
+    if (!u || (u.blocked || []).includes(uid) || (u.muted || []).includes(isGroup ? chat : uid)) continue;
     const dead = [];
     for (const t of u.fcm || []) {
       tokens++;

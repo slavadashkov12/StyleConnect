@@ -118,7 +118,7 @@ function watchUser(uid) {
   userStops.set(uid, onSnapshot(doc(db, "users", uid), (d) => {
     if (!d.exists()) return;
     users.set(uid, d.data());
-    if (uid === me.uid) { me = { uid, ...d.data() }; renderMe(); }
+    if (uid === me.uid) { me = { uid, ...d.data() }; renderMe(); chats.forEach(refreshPreview); if (current) renderMsgs(); }
     renderList(); renderHead(); renderBar();
   }, () => {}));
 }
@@ -166,9 +166,7 @@ function watchPreview(c) {
   let first = true;
   c.pv = onSnapshot(query(collection(db, c.path), orderBy("time"), limitToLast(20)), (s) => {
     const docs = s.docs.filter((d) => d.data().text !== undefined);
-    c.last = docs.length ? docs[docs.length - 1].data() : null;
-    if (c.last) c.order = Math.max(c.order || 0, ms(c.last.time));
-    c.unread = c.group ? 0 : docs.filter((d) => d.data().from !== me.uid && d.data().status !== "read").length;
+    c.pdocs = docs; refreshPreview(c);
     if (!c.group && c.other !== me.uid)
       docs.forEach((d) => { const m = d.data(); if (m.from !== me.uid && m.status === "sent" && !d.metadata.hasPendingWrites) updateDoc(d.ref, { status: "delivered" }).catch(() => {}); });
     if (!first) s.docChanges().forEach((ch) => {
@@ -182,7 +180,15 @@ function watchPreview(c) {
   }, () => {});
 }
 
+function refreshPreview(c) {
+  const v = (c.pdocs || []).filter((d) => vis(c, d));
+  c.last = v.length ? v[v.length - 1].data() : null;
+  if (c.last) c.order = Math.max(c.order || 0, ms(c.last.time));
+  c.unread = c.group ? 0 : v.filter((d) => d.data().from !== me.uid && d.data().status !== "read").length;
+}
+
 function notify(c, m) {
+  if (isMuted(c)) return;
   try {
     const who = c.group ? `${nameOf(c)} · ${users.get(m.from)?.name || ""}` : nameOf(c);
     const n = new Notification(who, { body: preview(m), icon: "icon.png", silent: false });
@@ -197,6 +203,16 @@ function updateTitle() {
 /* ---------- список чатов ---------- */
 const nameOf = (c) => c.group ? c.name : (c.other === me.uid ? "Избранное" : users.get(c.other)?.name || "…");
 const avatarOf = (c) => c.group ? "" : users.get(c.other)?.avatar || "";
+const keyOf = (c) => c.group ? c.id : c.other;
+const mineDoc = () => users.get(me.uid) || {};
+const isMuted = (c) => (mineDoc().muted || []).includes(keyOf(c));
+const vis = (c, d) => { // скрытые «у меня» и очищенные сообщения
+  const m = d.data();
+  if ((m.hidden || []).includes(me.uid)) return false;
+  const cl = (mineDoc().cleared || {})[keyOf(c)] || 0, t = ms(m.time);
+  return !(cl && t && t <= cl);
+};
+const authorName = (m, c) => m.from === me.uid ? me.name : (users.get(m.from)?.name || nameOf(c));
 const isTyping = (c) => !c.group && c.other !== me.uid && Date.now() - (c.typing?.[c.other] || 0) < 5000;
 function preview(m) {
   if (!m) return "";
@@ -220,7 +236,7 @@ function renderList() {
     const row = h("div", { class: "chat" + (current === c.id ? " on" : ""), onclick: () => openChat(c.id),
       oncontextmenu: (e) => { e.preventDefault(); menuAt(e, [[pins.has(c.id) ? "Открепить" : "Закрепить", () => togglePin(c.id)]]); } },
       av(nameOf(c), avatarOf(c)),
-      h("div", { class: "t" }, h("b", {}, (pins.has(c.id) ? "📌 " : "") + nameOf(c)), sub),
+      h("div", { class: "t" }, h("b", {}, (pins.has(c.id) ? "📌 " : "") + (isMuted(c) ? "🔕 " : "") + nameOf(c)), sub),
       h("div", { class: "r" }, h("small", {}, c.last ? hhmm(ms(c.last.time)) : ""), c.unread ? h("span", { class: "badge" }, String(c.unread)) : null));
     box.append(row);
   });
@@ -266,7 +282,7 @@ $("menuBtn").onclick = (e) => {
   e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect();
   menuAt({ clientX: r.left, clientY: r.bottom + 4 }, [
     ["👤 Мой профиль", editProfile], ["👥 Новая группа", newGroup],
-    ["⭐ Избранное", () => openWith(me.uid)], ["ℹ️ Версия 1.3 · push " + (PUSH_URL.startsWith("http") ? "включён" : "выключен"), () => {}], ["⎋ Выйти", () => signOut(auth), true]]);
+    ["⭐ Избранное", () => openWith(me.uid)], ["ℹ️ Версия 1.4 · push " + (PUSH_URL.startsWith("http") ? "включён" : "выключен"), () => {}], ["⎋ Выйти", () => signOut(auth), true]]);
 };
 
 /* ---------- модальные окна ---------- */
@@ -350,7 +366,7 @@ function closeChat() {
 
 function openChat(id) {
   if (!chats.has(id)) return;
-  current = id; cancelEdit(); closeInfo();
+  current = id; cancelEdit(); closeInfo(); closeSearch();
   if (offMsgs) offMsgs();
   $("empty").classList.add("hidden"); ["head", "msgs"].forEach((x) => $(x).classList.remove("hidden"));
   $("app").classList.add("inchat"); $("msgs").innerHTML = "";
@@ -413,17 +429,24 @@ function linkify(t) {
 }
 const tick = (m) => m.status === "read" ? h("span", { class: "tk read" }, "✓✓") : m.status === "delivered" ? h("span", { class: "tk" }, "✓✓") : h("span", { class: "tk" }, "✓");
 
+function shownDocs() {
+  const c = cur(), q = ($("sq").value || "").trim().toLowerCase();
+  return curDocs.filter((d) => vis(c, d) && (!q || (d.data().text || "").toLowerCase().includes(q) || (d.data().fname || "").toLowerCase().includes(q)));
+}
+
 function renderMsgs() {
   const c = cur(), box = $("msgs");
   const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 120 || !box.children.length;
   
   box.innerHTML = ""; let last = "";
-  curDocs.forEach((d) => {
+  shownDocs().forEach((d) => {
     const m = d.data(), t = ms(m.time), mine = m.from === me.uid;
     const dy = dayOf(t);
     if (t && dy !== last) { last = dy; box.append(h("div", { class: "day" }, dy)); }
     const el = h("div", { class: "m" + (mine ? " mine" : ""), "data-id": d.id });
     if (c.group && !mine) el.append(h("div", { class: "who", style: "cursor:pointer", onclick: () => showUser(m.from) }, users.get(m.from)?.name || "…"));
+    if (m.fwd) el.append(h("div", { class: "fwd" }, "↪ Переслано от " + m.fwd));
+    if (m.reply && m.reply.text) el.append(h("div", { class: "quote" }, h("b", {}, m.reply.name || ""), h("div", {}, m.reply.text)));
     if (m.url) {
       if (m.kind === "image") el.append(h("img", { src: small(m.url, 700), onclick: () => zoom(m.url) }));
       else if (m.kind === "voice") el.append(h("audio", { controls: "", preload: "none", src: m.url }), h("small", { class: "mut" }, m.dur ? ` ${Math.floor(m.dur / 60)}:${String(m.dur % 60).padStart(2, "0")}` : ""));
@@ -449,9 +472,12 @@ function msgMenu(e, d) {
   const m = d.data(), c = cur(), mine = m.from === me.uid;
   const row = h("div", { class: "rxrow" }, REACTIONS.map((r) => h("span", { onclick: () => { closeMenu(); react(d, r); } }, r)));
   const items = [];
+  items.push(["↩️ Ответить", () => startReply(d)]);
+  items.push(["↪️ Переслать", () => forwardDialog(d)]);
   if (m.text) items.push(["📋 Копировать", () => navigator.clipboard?.writeText(m.text)]);
   if (mine && m.text && !m.url) items.push(["✏️ Изменить", () => startEdit(d)]);
-  if (mine || (c.group && c.admins?.includes(me.uid))) items.push(["🗑 Удалить", () => confirm("Удалить сообщение?") && deleteDoc(d.ref).catch((x) => note("Не удалось: " + x.code)), true]);
+  items.push(["🙈 Удалить у меня", () => updateDoc(d.ref, { hidden: arrayUnion(me.uid) }).catch((x) => note("Не удалось: " + x.code))]);
+  if (mine || (c.group && c.admins?.includes(me.uid))) items.push(["🗑 Удалить у всех", () => confirm("Удалить сообщение?") && deleteDoc(d.ref).catch((x) => note("Не удалось: " + x.code)), true]);
   menuAt(e, items, row);
 }
 function react(d, emoji) {
@@ -470,11 +496,18 @@ function startEdit(d) {
   editing = d; $("text").value = d.data().text; $("editBar").classList.remove("hidden");
   $("editTxt").textContent = d.data().text; $("text").focus(); grow();
 }
-function cancelEdit() { editing = null; $("editBar").classList.add("hidden"); if (!$("text").disabled) { $("text").value = ""; grow(); } }
+let replying = null;
+function startReply(d) {
+  replying = d; $("replyTxt").textContent = authorName(d.data(), cur()) + ": " + preview(d.data()).slice(0, 100);
+  $("replyBar").classList.remove("hidden"); $("text").focus();
+}
+function cancelReply() { replying = null; $("replyBar").classList.add("hidden"); }
+$("replyX").onclick = cancelReply;
+function cancelEdit() { cancelReply(); editing = null; $("editBar").classList.add("hidden"); if (!$("text").disabled) { $("text").value = ""; grow(); } }
 $("editX").onclick = cancelEdit;
 
-async function post(fields) {
-  const c = cur(); if (!c) return;
+async function post(fields, to) {
+  const c = to || cur(); if (!c) return;
   const data = { ...fields, from: me.uid, time: serverTimestamp(), status: "sent" };
   if (c.group) { const r = await addDoc(collection(db, c.path), data); pushNotify(c, fields); return r; }
   const b = writeBatch(db);
@@ -482,6 +515,35 @@ async function post(fields) {
   b.set(doc(collection(db, c.path)), data);
   await b.commit(); pushNotify(c, fields);
 }
+function forwardDialog(d) {
+  const m = d.data(), from = cur();
+  const list = h("div", { class: "pick" }, [...chats.values()].sort((a, b) => b.order - a.order).map((c) =>
+    h("div", { class: "chat", onclick: async () => {
+      closeModal();
+      const f = { text: m.text || "", fwd: authorName(m, from) };
+      if (m.url) { f.url = m.url; f.fname = m.kind === "voice" ? "voice" : (m.fname || ""); f.kind = m.kind || "file"; if (m.dur) f.dur = m.dur; }
+      try { await post(f, c); note("Переслано: " + nameOf(c)); } catch (e) { note("Не переслано: " + (e.code || e.message)); }
+    } }, av(nameOf(c), avatarOf(c), 36), h("div", { class: "t" }, h("b", {}, nameOf(c))))));
+  modal("Переслать в…", list, [["Отмена", closeModal]]);
+}
+
+function closeSearch() { $("sbar").classList.add("hidden"); $("sq").value = ""; if (current) renderMsgs(); }
+$("sq").oninput = renderMsgs;
+$("sx").onclick = closeSearch;
+$("hmenu").onclick = (e) => {
+  e.stopPropagation(); const c = cur(); if (!c) return;
+  const r = e.currentTarget.getBoundingClientRect();
+  menuAt({ clientX: r.right - 210, clientY: r.bottom + 4 }, [
+    ["🔍 Поиск по сообщениям", () => { $("sbar").classList.remove("hidden"); $("sq").focus(); }],
+    [isMuted(c) ? "🔔 Включить звук" : "🔕 Отключить звук", () =>
+      updateDoc(doc(db, "users", me.uid), { muted: isMuted(c) ? arrayRemove(keyOf(c)) : arrayUnion(keyOf(c)) }).catch((x) => note("Не удалось: " + x.code))],
+    ["🧹 Очистить историю", () => {
+      if (!confirm("Очистить историю? Сообщения исчезнут только у вас.")) return;
+      const last = Math.max(0, ...curDocs.map((d) => ms(d.data().time))) || Date.now();
+      updateDoc(doc(db, "users", me.uid), { ["cleared." + keyOf(c)]: last }).catch((x) => note("Не удалось: " + x.code));
+    }, true]]);
+};
+
 async function pushNotify(c, f) { // просим бесплатный сервер уведомлений отправить push на телефон получателя
   if (!PUSH_URL || PUSH_URL.startsWith("PUSH_")) return;
   try {
@@ -501,7 +563,10 @@ async function sendText() {
     return;
   }
   $("text").value = ""; grow();
-  try { await post({ text: t }); } catch (e) { note("Не отправлено: " + e.code, 8000); }
+  const f = { text: t };
+  if (replying) f.reply = { name: authorName(replying.data(), cur()), text: preview(replying.data()).slice(0, 100) };
+  cancelReply();
+  try { await post(f); } catch (e) { note("Не отправлено: " + e.code, 8000); }
 }
 $("send").onclick = sendText;
 $("text").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendText(); } else if (e.key === "Escape" && editing) cancelEdit(); };
@@ -575,7 +640,7 @@ function showInfo(uid) {
   box.innerHTML = ""; box.classList.remove("hidden"); $("app").classList.add("withInfo");
   box.append(h("div", { class: "ihead" }, h("b", {}, target ? "Профиль" : "Группа"), h("button", { class: "round", onclick: closeInfo }, "✕")));
   const media = h("div", {});
-  const mediaDocs = (c && (!target || chatIdOf(me.uid, target) === c.id)) ? curDocs.filter((d) => d.data().url) : [];
+  const mediaDocs = (c && (!target || chatIdOf(me.uid, target) === c.id)) ? curDocs.filter((d) => d.data().url && vis(c, d)) : [];
   if (mediaDocs.length) {
     const imgs = mediaDocs.filter((d) => d.data().kind === "image"), files = mediaDocs.filter((d) => d.data().kind === "file");
     if (imgs.length) media.append(h("div", { class: "sec" }, "Фото"), h("div", { class: "grid" }, imgs.slice(-12).reverse().map((d) => h("img", { src: small(d.data().url, 200), onclick: () => zoom(d.data().url) }))));

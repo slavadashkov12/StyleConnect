@@ -30,7 +30,8 @@ data class Person(val uid: String, val name: String, val handle: String, val key
 data class Message(val id: String, val text: String, val mine: Boolean, val time: Long, val status: String,
     val edited: Boolean = false, val reactions: String = "",
     val url: String = "", val image: Boolean = false, val fname: String = "",
-    val from: String = "", val voice: Boolean = false, val dur: Int = 0)
+    val from: String = "", val voice: Boolean = false, val dur: Int = 0,
+    val replyName: String = "", val replyText: String = "", val fwd: String = "")
 
 /** All Firebase work. Callbacks arrive on the main thread. */
 object Repo {
@@ -46,6 +47,10 @@ object Repo {
     var info by mutableStateOf("")
     var pushStatus by mutableStateOf("проверяю…")
     var busy by mutableStateOf(false)
+    /** Chats (uid or group id) with notifications switched off, and when each history was cleared. Stored in the user document. */
+    var muted by mutableStateOf(setOf<String>())
+    val cleared = mutableStateMapOf<String, Long>()
+    private var ownList: ListenerRegistration? = null
     var me by mutableStateOf<Person?>(null)
     val people = mutableStateMapOf<String, Person>()
     val messages = mutableStateMapOf<String, List<Message>>()
@@ -146,6 +151,14 @@ object Repo {
         step = Step.READY
         watch(uid)
         registerPush()
+        ownList = db.collection("users").document(uid).addSnapshotListener { d, _ ->
+            if (d == null || !d.exists()) return@addSnapshotListener
+            muted = (d.get("muted") as? List<*>).orEmpty().filterIsInstance<String>().toSet()
+            val map = d.get("cleared") as? Map<*, *>
+            cleared.clear()
+            map?.forEach { (k, v) -> if (k is String && v is Number) cleared[k] = v.toLong() }
+            messages.keys.toList().forEach { decrypt(it) }
+        }
         auth.currentUser?.email?.let { db.collection("emails").document(emailHash(it)).set(mapOf("uid" to uid)) }
         groupList = db.collection("groups").whereArrayContains("members", uid).addSnapshotListener { snap, error ->
             if (snap == null) { if (error != null) info = "Нет доступа к группам: " + error.code; return@addSnapshotListener }
@@ -292,17 +305,22 @@ object Repo {
         val key = if (group) null else key(other)
         val chat = if (group) other else chatId(other)
         val uid = me?.uid ?: return
+        val clearedAt = cleared[other] ?: 0L
         messages[other] = raw[other].orEmpty().mapNotNull { d ->
             val from = d.getString("from").orEmpty()
+            if ((d.get("hidden") as? List<*>)?.contains(uid) == true) return@mapNotNull null
             val text = d.getString("text") ?: try {
                 E2E.open(key!!, d.getString("iv")!!, d.getString("data")!!, "$chat|$from|${d.id}")
             } catch (_: Exception) { return@mapNotNull null }
             val time = d.getTimestamp("time", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.time ?: 0L
             val status = if (d.metadata.hasPendingWrites() && from == uid) "pending" else d.getString("status") ?: "sent"
             val reactions = (d.get("reactions") as? Map<*, *>)?.values?.joinToString(" ").orEmpty()
+            if (clearedAt > 0L && time in 1L..clearedAt) return@mapNotNull null
+            val reply = d.get("reply") as? Map<*, *>
             Message(d.id, text, from == uid, time, status, d.getBoolean("edited") == true, reactions,
                 d.getString("url").orEmpty(), d.getString("kind") == "image", d.getString("fname").orEmpty(),
-                from, d.getString("kind") == "voice", (d.getLong("dur") ?: 0L).toInt())
+                from, d.getString("kind") == "voice", (d.getLong("dur") ?: 0L).toInt(),
+                reply?.get("name") as? String ?: "", reply?.get("text") as? String ?: "", d.getString("fwd").orEmpty())
         }
     }
 
@@ -338,10 +356,37 @@ object Repo {
     }
 
     /** Works offline too: Firestore keeps the message and sends it later. */
-    fun send(other: String, text: String): Boolean {
+    fun send(other: String, text: String, reply: Message? = null): Boolean {
         if (me == null) return false
-        post(other, mapOf("text" to text))
+        val fields = HashMap<String, Any>()
+        fields["text"] = text
+        if (reply != null) fields["reply"] = mapOf("name" to authorOf(reply, other), "text" to previewText(reply))
+        post(other, fields)
         return true
+    }
+
+    fun previewText(m: Message): String = when {
+        m.voice -> "🎤 Голосовое сообщение"
+        m.image -> "🖼 Фото"
+        m.url.isNotEmpty() -> "📎 " + m.fname
+        else -> m.text.replace('\n', ' ').take(100)
+    }
+
+    fun authorOf(m: Message, chat: String): String =
+        if (m.mine) me?.name.orEmpty() else (person(m.from)?.name ?: person(chat)?.name).orEmpty()
+
+    /** Sends a copy of a message to another chat. */
+    fun forward(to: String, m: Message, chat: String) {
+        val fields = HashMap<String, Any>()
+        fields["text"] = m.text
+        fields["fwd"] = authorOf(m, chat)
+        if (m.url.isNotEmpty()) {
+            fields["url"] = m.url
+            fields["fname"] = if (m.voice) "voice" else m.fname
+            fields["kind"] = if (m.voice) "voice" else if (m.image) "image" else "file"
+            if (m.voice) fields["dur"] = m.dur
+        }
+        post(to, fields)
     }
 
     fun sendFile(other: String, url: String, name: String, image: Boolean, caption: String) {
@@ -416,6 +461,27 @@ object Repo {
         return true
     }
 
+    /** Hides a message only for this account. */
+    fun deleteForMe(other: String, id: String) {
+        val uid = me?.uid ?: return
+        doc(other, id).update("hidden", FieldValue.arrayUnion(uid)).addOnFailureListener { fail(it) }
+    }
+
+    /** Hides everything written so far, only for this account. */
+    fun clearHistory(other: String) {
+        val uid = me?.uid ?: return
+        val last = messages[other].orEmpty().maxOfOrNull { it.time } ?: System.currentTimeMillis()
+        db.collection("users").document(uid).update("cleared.$other", last).addOnFailureListener { fail(it) }
+    }
+
+    fun toggleMute(other: String) {
+        val uid = me?.uid ?: return
+        val on = other !in muted
+        db.collection("users").document(uid)
+            .update("muted", if (on) FieldValue.arrayUnion(other) else FieldValue.arrayRemove(other))
+            .addOnFailureListener { fail(it) }
+    }
+
     fun delete(other: String, id: String) {
         doc(other, id).delete().addOnFailureListener { fail(it) }
     }
@@ -450,6 +516,7 @@ object Repo {
     }
 
     fun signOut() {
+        ownList?.remove(); ownList = null; muted = emptySet(); cleared.clear()
         chatList?.remove(); chatList = null
         groupList?.remove(); groupList = null
         groupListeners.values.forEach { it.remove() }; groupListeners.clear(); groupIds.clear()

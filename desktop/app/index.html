@@ -58,6 +58,14 @@ textarea.f{resize:none}
 #recBar{align-items:center}#recBar .dot{color:var(--danger)}
 #editBar{display:flex;gap:10px;align-items:center;padding:6px 14px;border-bottom:1px solid var(--line);font-size:13px}
 #editBar div{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#editBar b{color:var(--accent)}
+#sbar{display:flex;gap:8px;padding:6px 12px;background:var(--panel);border-bottom:1px solid var(--line)}
+#sq{flex:1;padding:9px 14px;border-radius:20px;border:0;background:var(--input);color:var(--text);font:inherit;outline:0}
+#replyBar{display:flex;gap:10px;align-items:center;padding:6px 14px;border-bottom:1px solid var(--line);font-size:13px}
+#replyBar div{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#replyBar b{color:var(--accent)}
+.fwd{font-size:12px;color:var(--accent)}
+.quote{border-left:3px solid var(--accent);background:#3390ec1f;border-radius:6px;padding:2px 8px;margin:2px 0;font-size:13px;white-space:normal}
+.quote b{color:var(--accent);display:block;font-size:12px}
+.pick{max-height:50vh;overflow:auto}
 #blockBar{padding:12px;text-align:center;color:var(--muted)}
 #text{flex:1;resize:none;max-height:140px;padding:11px 14px;border-radius:22px;border:0;background:var(--input);color:var(--text);font:inherit;outline:0}
 .round{width:40px;height:40px;border-radius:50%;border:0;background:var(--input);font-size:18px;color:var(--text);flex:none}
@@ -110,10 +118,12 @@ textarea.f{resize:none}
   </aside>
   <section id="main">
     <div id="empty">Выберите чат</div>
-    <div id="head" class="hidden"><button id="back">←</button><div id="headInfo"><div class="av" id="hav" style="width:40px;height:40px"></div><div><b id="hname"></b><small id="hsub"></small></div></div></div>
+    <div id="head" class="hidden"><button id="back">←</button><div id="headInfo"><div class="av" id="hav" style="width:40px;height:40px"></div><div><b id="hname"></b><small id="hsub"></small></div></div><button class="round" id="hmenu" title="Меню чата">⋮</button></div>
+    <div id="sbar" class="hidden"><input id="sq" placeholder="Поиск по сообщениям"><button class="round" id="sx" title="Закрыть">✕</button></div>
     <div id="msgs" class="hidden"></div>
     <div id="blockBar" class="hidden"></div>
     <div id="bar" class="hidden">
+      <div id="replyBar" class="hidden"><b>↩️ Ответ</b><div id="replyTxt"></div><button class="round" id="replyX">✕</button></div>
       <div id="editBar" class="hidden"><b>✏️ Изменить</b><div id="editTxt"></div><button class="round" id="editX">✕</button></div>
       <div id="inputs">
         <button class="round" id="attach" title="Фото или файл">📎</button>

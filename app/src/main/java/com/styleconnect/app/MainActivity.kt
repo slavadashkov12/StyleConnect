@@ -780,6 +780,7 @@ class MainActivity : ComponentActivity() {
                                 Text(p.name, Modifier.weight(1f), fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 if (p.uid in Repo.pins) Text("📌 ", fontSize = 12.sp)
+                                if (p.uid in Repo.muted) Text("🔕 ", fontSize = 12.sp)
                                 if (last != null) Text(clock(last.time), fontSize = 12.sp, color = colors.onSurfaceVariant)
                             }
                             Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -838,6 +839,11 @@ class MainActivity : ComponentActivity() {
         var replying by remember(other) { mutableStateOf<Message?>(null) }
         var editing by remember(other) { mutableStateOf<Message?>(null) }
         var emojiPanel by remember(other) { mutableStateOf(false) }
+        var searching by remember(other) { mutableStateOf(false) }
+        var needle by remember(other) { mutableStateOf("") }
+        var menuOpen by remember(other) { mutableStateOf(false) }
+        var forwarding by remember(other) { mutableStateOf<Message?>(null) }
+        var confirmClear by remember(other) { mutableStateOf(false) }
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             if (uri != null) {
                 if (!Cloud.ready) Repo.info = "Загрузка файлов пока не настроена"
@@ -856,7 +862,9 @@ class MainActivity : ComponentActivity() {
         val iBlocked = Repo.me?.blocked?.contains(other) == true
         val blockedMe = myId != null && person?.blocked?.contains(myId) == true
         val now by produceState(System.currentTimeMillis()) { while (true) { delay(1000); value = System.currentTimeMillis() } }
-        val history = Repo.messages[other].orEmpty().asReversed()
+        val history = Repo.messages[other].orEmpty()
+            .filter { !searching || needle.isBlank() || it.text.contains(needle.trim(), ignoreCase = true) }.asReversed()
+        val mutedHere = other in Repo.muted
         val colors = MaterialTheme.colorScheme
         val wallpaper = if (isSystemInDarkTheme()) Color(0xFF0E1621) else Color(0xFFD6E4C9)
         BackHandler { open = null }
@@ -886,6 +894,22 @@ class MainActivity : ComponentActivity() {
                 if (person != null && other != myId && !person.group) TextButton(onClick = { Repo.block(other, !iBlocked) }) {
                     Text(if (iBlocked) "Разблок." else "⛔")
                 }
+                Box {
+                    TextButton(onClick = { menuOpen = true }) { Text("⋮", fontSize = 22.sp) }
+                    DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(text = { Text("Поиск по сообщениям") },
+                            onClick = { menuOpen = false; searching = true })
+                        DropdownMenuItem(text = { Text(if (mutedHere) "🔔 Включить звук" else "🔕 Отключить звук") },
+                            onClick = { menuOpen = false; Repo.toggleMute(other) })
+                        DropdownMenuItem(text = { Text("Очистить историю", color = colors.error) },
+                            onClick = { menuOpen = false; confirmClear = true })
+                    }
+                }
+            }
+            if (searching) Row(Modifier.fillMaxWidth().background(colors.surface).padding(horizontal = 12.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Input(needle, { needle = it }, "Поиск по сообщениям", Modifier.weight(1f), 1)
+                TextButton(onClick = { searching = false; needle = "" }) { Text("✕") }
             }
             if (Repo.info.isNotEmpty()) Text(Repo.info, Modifier.fillMaxWidth().background(colors.surface).padding(horizontal = 16.dp))
             LazyColumn(Modifier.weight(1f).padding(horizontal = 8.dp), reverseLayout = true) {
@@ -913,7 +937,7 @@ class MainActivity : ComponentActivity() {
             val context = editing ?: replying
             if (context != null) Surface(color = colors.surface) {
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text((if (editing != null) "✏ " else "↩ ") + context.text, Modifier.weight(1f), maxLines = 1,
+                    Text((if (editing != null) "✏ " else "↩ ") + Repo.previewText(context), Modifier.weight(1f), maxLines = 1,
                         overflow = TextOverflow.Ellipsis, color = colors.primary)
                     TextButton(onClick = {
                         if (editing != null) draft = ""
@@ -938,9 +962,8 @@ class MainActivity : ComponentActivity() {
                             else if (canRecord) startRecording()
                             else {
                                 val edit = editing
-                                val quote = replying?.let { "↩ " + it.text.replace('\n', ' ').take(60) + "\n" }.orEmpty()
                                 val done = if (edit != null) Repo.edit(other, edit.id, draft.trim())
-                                    else Repo.send(other, quote + draft.trim())
+                                    else Repo.send(other, draft.trim(), replying)
                                 if (done) { draft = ""; editing = null; replying = null }
                             }
                         },
@@ -963,6 +986,35 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        if (confirmClear) AlertDialog(
+            onDismissRequest = { confirmClear = false },
+            title = { Text("Очистить историю?") },
+            text = { Text("Сообщения исчезнут только у вас. У собеседника всё останется.") },
+            confirmButton = { TextButton(onClick = { Repo.clearHistory(other); confirmClear = false }) {
+                Text("Очистить", color = colors.error) } },
+            dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Отмена") } }
+        )
+        forwarding?.let { fm ->
+            AlertDialog(
+                onDismissRequest = { forwarding = null },
+                title = { Text("Переслать в…") },
+                text = {
+                    LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                        items(Repo.people.values.filter { it.uid == myId || it.uid != other || it.group }.sortedBy { it.name.lowercase() }.toList(),
+                            key = { it.uid }) { p ->
+                            Row(Modifier.fillMaxWidth().clickable {
+                                Repo.forward(p.uid, fm, other); Repo.info = "Переслано: " + p.name; forwarding = null
+                            }.padding(vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Avatar(p.name, 36, url = p.avatar)
+                                Spacer(Modifier.width(10.dp))
+                                Text(p.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+                    }
+                },
+                confirmButton = { TextButton(onClick = { forwarding = null }) { Text("Отмена") } }
+            )
+        }
         selected?.let { m ->
             AlertDialog(
                 onDismissRequest = { selected = null },
@@ -981,7 +1033,14 @@ class MainActivity : ComponentActivity() {
                 text = {
                     Column {
                         TextButton(onClick = { replying = m; editing = null; selected = null }) { Text("Ответить") }
-                        TextButton(onClick = { clipboard.setText(AnnotatedString(m.text)); selected = null }) { Text("Копировать") }
+                        TextButton(onClick = { forwarding = m; selected = null }) { Text("Переслать") }
+                        if (m.text.isNotEmpty()) TextButton(onClick = { clipboard.setText(AnnotatedString(m.text)); selected = null }) { Text("Копировать") }
+                        TextButton(onClick = { Repo.deleteForMe(other, m.id); selected = null }) { Text("Удалить у меня") }
+                        if (!m.mine && person != null && person.group && myId != null && person.admins.contains(myId)) {
+                            TextButton(onClick = { Repo.delete(other, m.id); selected = null }) {
+                                Text("Удалить у всех", color = colors.error)
+                            }
+                        }
                         if (m.mine) {
                             TextButton(onClick = { editing = m; replying = null; draft = m.text; selected = null }) {
                                 Text("Изменить")
@@ -1021,6 +1080,12 @@ class MainActivity : ComponentActivity() {
                 .combinedClickable(onClick = {}, onLongClick = menu)
                 .padding(horizontal = 12.dp, vertical = 7.dp)) {
                 if (sender != null) Text(sender, color = colors.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                if (m.fwd.isNotEmpty()) Text("↪ Переслано от " + m.fwd, color = colors.primary, fontSize = 12.sp)
+                if (m.replyText.isNotEmpty()) Column(Modifier.padding(vertical = 3.dp)
+                    .background(colors.primary.copy(alpha = 0.12f), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 4.dp)) {
+                    Text(m.replyName, color = colors.primary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Text(m.replyText, color = textColor.copy(alpha = 0.8f), fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
                 if (m.voice) Row(Modifier.clickable { togglePlay(m.url) }.padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(40.dp).background(colors.primary, CircleShape), Alignment.Center) {
