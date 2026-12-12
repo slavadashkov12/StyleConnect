@@ -60,6 +60,9 @@ textarea.f{resize:none}
 #editBar div{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#editBar b{color:var(--accent)}
 #upd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;background:var(--accent);color:#fff;font-weight:600}
 #upd .btn{background:#fff;color:var(--accent);padding:6px 14px}
+.stick{width:320px;font-size:40px;grid-template-columns:repeat(4,1fr);max-height:320px;overflow:auto}
+.m.big{background:transparent!important;box-shadow:none!important;font-size:60px;line-height:1.1}
+.m.big .tm{font-size:12px}
 #pinbar{display:flex;align-items:center;gap:8px;padding:4px 12px;background:var(--panel);border-bottom:1px solid var(--line)}
 #pinbar .pt{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;cursor:pointer;font-size:14px}
 .men{color:var(--accent);font-weight:600}
@@ -136,6 +139,7 @@ textarea.f{resize:none}
         <button class="round" id="attach" title="Фото или файл">📎</button>
         <input type="file" id="file" class="hidden">
         <button class="round" id="emoji" title="Эмодзи">🙂</button>
+        <button class="round" id="stick" title="Стикеры">🎭</button>
         <textarea id="text" rows="1" placeholder="Сообщение"></textarea>
         <button class="round" id="mic" title="Голосовое сообщение">🎤</button>
         <button class="round send" id="send" title="Отправить (Enter)">➤</button>

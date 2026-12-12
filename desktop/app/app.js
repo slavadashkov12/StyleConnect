@@ -9,6 +9,8 @@ const auth = getAuth(app);
 const db = getFirestore(app);
 const $ = (id) => document.getElementById(id);
 const colors = ["#e17076", "#7bc862", "#65aadd", "#a695e7", "#ee7aae", "#6ec9cb", "#faa774"];
+const STICKERS = "😂😍🥰😘😎🤩😭😡🥳😱🤯😴🤔🙄😇🤗👍👎👏🙏💪🤝🙌👀❤️💔🔥✨🎉🎁🍕🍻☕🎂🌹🐶🐱🦄🚀💯".match(/\p{Extended_Pictographic}️?/gu);
+const isBig = (t) => !!t && t.length <= 12 && /^[^\x00-\x7F]+$/.test(t) && !/[\p{L}\p{N}]/u.test(t);
 const EMOJI = "😀😁😂🤣😊😍😘😎🤔😢😭😡👍👎👏🙏💪🔥❤️💔🎉✨🌹🍀☕🍕🎂🎁📎📷🎵✅❌⭐👀🤝🙌😴🤗😉🥳😇🤯😱🙈".match(/\p{Extended_Pictographic}️?/gu);
 const REACTIONS = ["👍", "❤️", "😂", "😮", "😢", "🙏"];
 
@@ -324,8 +326,8 @@ $("menuBtn").onclick = (e) => {
   e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect();
   menuAt({ clientX: r.left, clientY: r.bottom + 4 }, [
     ["👤 Мой профиль", editProfile], ["👥 Новая группа", newGroup], ["🔗 Вступить по ссылке", joinGroup],
-    [(mineDoc().hideSeen ? "👁 Показывать" : "🙈 Скрывать") + " «был(а) в сети»", () => updateDoc(doc(db, "users", me.uid), mineDoc().hideSeen ? { hideSeen: false, seen: serverTimestamp() } : { hideSeen: true, seen: deleteField() }).catch((x) => note("Не удалось: " + x.code))],
-    ["⭐ Избранное", () => openWith(me.uid)], ["ℹ️ Версия " + (appVer || "сайт") + " · push " + (PUSH_URL.startsWith("http") ? "включён" : "выключен"), () => {}], ["⎋ Выйти", () => signOut(auth), true]]);
+    ["⚙️ Настройки", settingsDialog],
+    ["⭐ Избранное", () => openWith(me.uid)], ["⎋ Выйти", () => signOut(auth), true]]);
 };
 
 /* ---------- модальные окна ---------- */
@@ -340,6 +342,18 @@ function modal(title, body, buttons) {
   modalEl.querySelector("input,textarea")?.focus();
 }
 
+function settingsDialog() {
+  const cb = h("input", { type: "checkbox" });
+  cb.checked = !!mineDoc().hideSeen;
+  cb.onchange = () => updateDoc(doc(db, "users", me.uid), cb.checked ? { hideSeen: true, seen: deleteField() } : { hideSeen: false, seen: serverTimestamp() }).catch((x) => note("Не удалось: " + x.code));
+  modal("Настройки", h("div", { class: "col" },
+    h("div", { class: "sec" }, "Конфиденциальность"),
+    h("label", { class: "row" }, cb, " Скрывать «был(а) в сети»"),
+    h("div", { class: "sec" }, "Уведомления"),
+    h("div", {}, "🔔 Push на телефон: " + (PUSH_URL.startsWith("http") ? "включён" : "выключен")),
+    h("div", { class: "sec" }, "О приложении"),
+    h("div", {}, "Версия " + (appVer || "(сайт)"))), [["Закрыть", closeModal, true]]);
+}
 function newGroup() {
   const name = h("input", { class: "f", placeholder: "Название группы", maxlength: "60" });
   const who = h("textarea", { class: "f", placeholder: "@имена участников через запятую", rows: "3" });
@@ -522,7 +536,7 @@ function renderMsgs() {
     const m = d.data(), t = ms(m.time), mine = m.from === me.uid;
     const dy = dayOf(t);
     if (t && dy !== last) { last = dy; box.append(h("div", { class: "day" }, dy)); }
-    const el = h("div", { class: "m" + (mine ? " mine" : ""), "data-id": d.id });
+    const el = h("div", { class: "m" + (mine ? " mine" : "") + (isBig(m.text) && !m.url && !m.reply && !m.fwd ? " big" : ""), "data-id": d.id });
     if (c.group && !mine) el.append(h("div", { class: "who", style: "cursor:pointer", onclick: () => showUser(m.from) }, users.get(m.from)?.name || "…"));
     if (m.fwd) el.append(h("div", { class: "fwd" }, "↪ Переслано от " + m.fwd));
     if (m.reply && m.reply.text) el.append(h("div", { class: "quote" }, h("b", {}, m.reply.name || ""), h("div", {}, m.reply.text)));
@@ -681,6 +695,12 @@ $("text").addEventListener("paste", (e) => {
 $("main").addEventListener("dragover", (e) => e.preventDefault());
 $("main").addEventListener("drop", (e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f && current && !$("bar").classList.contains("hidden")) sendBlob(f, f.name); });
 
+$("stick").onclick = (e) => {
+  e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); closeMenu();
+  menuEl = h("div", { class: "menu emojis stick" }, STICKERS.map((x) => h("span", { onclick: () => { closeMenu(); const c = cur(); c && post({ text: x }, c).catch((er) => note("Не отправлено: " + er.code)); } }, x)));
+  document.body.append(menuEl);
+  menuEl.style.left = Math.max(4, r.left - 20) + "px"; menuEl.style.top = Math.max(4, r.top - menuEl.offsetHeight - 6) + "px";
+};
 $("emoji").onclick = (e) => {
   e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect();
   closeMenu();

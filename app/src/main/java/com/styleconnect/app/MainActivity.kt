@@ -89,6 +89,9 @@ private val AvatarColors = listOf(0xFFE17076, 0xFF7BC862, 0xFF65AADD, 0xFFA695E7
 
 private val Emojis = ("😀 😁 😂 🤣 😊 😍 😘 😎 🤔 😐 🙄 😴 😢 😭 😡 😱 🥳 🤝 👍 👎 👌 🙏 👏 💪 " +
     "❤️ 💔 🔥 ✨ 🎉 🎁 ✅ ❌").split(" ")
+private val Stickers = ("😂 😍 🥰 😘 😎 🤩 😭 😡 🥳 😱 🤯 😴 🤔 🙄 😇 🤗 👍 👎 👏 🙏 💪 🤝 🙌 👀 " +
+    "❤️ 💔 🔥 ✨ 🎉 🎁 🍕 🍻 ☕ 🎂 🌹 🐶 🐱 🦄 🚀 💯").split(" ")
+private fun isBigEmoji(t: String) = t.isNotEmpty() && t.length <= 12 && t.all { it.code > 127 && !it.isLetterOrDigit() }
 private val Reactions = listOf("👍", "👎", "❤️", "🔥", "🎉", "😂", "😮", "😢", "😡", "🙏", "👏", "🤔")
 
 private fun preview(m: Message) = when {
@@ -727,12 +730,15 @@ class MainActivity : ComponentActivity() {
             }
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Профиль", Modifier.fillMaxWidth(), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 Field(name, { name = it.take(60) }, "Имя")
                 Field(handle, { handle = it.take(21) }, "@имя")
                 Field(bio, { bio = it.take(140) }, "О себе")
                 Main("Сохранить", name.isNotBlank() && handle.isNotBlank()) { Repo.updateProfile(name, handle, bio) }
-                Text("🔔 Уведомления: " + Repo.pushStatus, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text("Уведомления", Modifier.fillMaxWidth(), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                Text("🔔 " + Repo.pushStatus, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 TextButton(onClick = { Repo.registerPush() }) { Text("Включить уведомления заново") }
+                Text("Конфиденциальность", Modifier.fillMaxWidth(), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 TextButton(onClick = { Repo.changeHideSeen(!Repo.hideSeen) }) {
                     Text("🙈 Скрывать «был(а) в сети»: " + (if (Repo.hideSeen) "да" else "нет"))
                 }
@@ -919,6 +925,7 @@ class MainActivity : ComponentActivity() {
         var replying by remember(other) { mutableStateOf<Message?>(null) }
         var editing by remember(other) { mutableStateOf<Message?>(null) }
         var emojiPanel by remember(other) { mutableStateOf(false) }
+        var stickerTab by remember(other) { mutableStateOf(false) }
         var searching by remember(other) { mutableStateOf(false) }
         var needle by remember(other) { mutableStateOf("") }
         var menuOpen by remember(other) { mutableStateOf(false) }
@@ -1088,7 +1095,23 @@ class MainActivity : ComponentActivity() {
                 }
             }
             if (emojiPanel) Surface(color = colors.surface) {
-                LazyColumn(Modifier.fillMaxWidth().navigationBarsPadding().height(180.dp)) {
+                Column(Modifier.navigationBarsPadding()) {
+                Row(Modifier.fillMaxWidth()) {
+                    TextButton(onClick = { stickerTab = false }, Modifier.weight(1f)) {
+                        Text("Эмодзи", fontWeight = if (!stickerTab) FontWeight.Bold else FontWeight.Normal) }
+                    TextButton(onClick = { stickerTab = true }, Modifier.weight(1f)) {
+                        Text("Стикеры", fontWeight = if (stickerTab) FontWeight.Bold else FontWeight.Normal) }
+                }
+                if (stickerTab) LazyColumn(Modifier.fillMaxWidth().height(200.dp)) {
+                    items(Stickers.chunked(4)) { line ->
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
+                            line.forEach { st ->
+                                Text(st, Modifier.clickable { Repo.send(other, st, null); emojiPanel = false }.padding(10.dp),
+                                    fontSize = 44.sp)
+                            }
+                        }
+                    }
+                } else LazyColumn(Modifier.fillMaxWidth().height(180.dp)) {
                     items(Emojis.chunked(8)) { line ->
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly) {
                             line.forEach { emoji ->
@@ -1097,6 +1120,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                     }
+                }
                 }
             }
         }
@@ -1200,10 +1224,11 @@ class MainActivity : ComponentActivity() {
         val shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp,
             bottomStart = if (m.mine) 18.dp else 4.dp, bottomEnd = if (m.mine) 4.dp else 18.dp)
         val textColor = if (m.mine) colors.onPrimaryContainer else colors.onSurface
+        val big = isBigEmoji(m.text) && m.url.isEmpty() && m.replyText.isEmpty() && m.fwd.isEmpty()
         Box(Modifier.fillMaxWidth().padding(vertical = 2.dp),
             contentAlignment = if (m.mine) Alignment.CenterEnd else Alignment.CenterStart) {
             Column(Modifier.widthIn(max = 300.dp)
-                .background(if (m.mine) colors.primaryContainer else colors.surface, shape)
+                .background(if (big) Color.Transparent else if (m.mine) colors.primaryContainer else colors.surface, shape)
                 .combinedClickable(onClick = {}, onLongClick = menu)
                 .padding(horizontal = 12.dp, vertical = 7.dp)) {
                 if (sender != null) Text(sender, color = colors.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
@@ -1225,7 +1250,8 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.clickable { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(m.url))) }
                             .padding(vertical = 4.dp))
                 }
-                if (m.text.isNotEmpty()) Text(mentionText(m.text, colors.primary), color = textColor, fontSize = 16.sp)
+                if (big) Text(m.text, fontSize = 64.sp)
+                else if (m.text.isNotEmpty()) Text(mentionText(m.text, colors.primary), color = textColor, fontSize = 16.sp)
                 if (m.reactions.isNotEmpty()) Text(m.reactions, fontSize = 16.sp)
                 val mark = if (!m.mine) "" else when (m.status) {
                     "pending" -> " 🕓"
