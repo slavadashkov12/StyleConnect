@@ -11,7 +11,7 @@ app.setAppUserModelId("com.styleconnect.desktop");
 
 function serve() {
   return new Promise((resolve) => {
-    const server = createServer(ROOT, PORT);
+    const server = createServer(ROOT, PORT, () => app.quit());
     server.on("error", () => resolve(false));
     server.listen(PORT, "127.0.0.1", () => resolve(true));
   });

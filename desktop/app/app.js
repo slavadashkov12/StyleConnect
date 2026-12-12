@@ -105,14 +105,30 @@ $("pSave").onclick = async () => {
 };
 
 let appVer = "", appNum = 0, updTimer = null, updAsked = false;
+async function doUpdate(url) {
+  if (!appNum) return window.open(url);
+  const btn = $("upd").querySelector("button"), set = (t) => { if (btn) { btn.textContent = t; btn.disabled = true; } };
+  try {
+    set("Загрузка…");
+    const r = await fetch("/update/start", { method: "POST", body: JSON.stringify({ url }) });
+    if (!r.ok) throw 0;
+    for (;;) {
+      await new Promise((x) => setTimeout(x, 600));
+      const s = await (await fetch("/update/status")).json();
+      if (s.state === "error") throw 0;
+      if (s.state === "installing") { set("Устанавливаю…"); note("Устанавливаю обновление, приложение перезапустится", 20000); return; }
+      set("Загрузка " + s.pct + "%");
+    }
+  } catch (e) { if (btn) { btn.disabled = false; btn.textContent = "Повторить"; } note("Не удалось обновить. Нажмите «Повторить»"); }
+}
 function showUpdate(url) {
   const box = $("upd"); box.innerHTML = "";
-  box.append(h("span", {}, "⬇️ Доступна новая версия"), h("button", { class: "btn", onclick: () => window.open(url) }, "Обновить"));
+  box.append(h("span", {}, "⬇️ Доступна новая версия"), h("button", { class: "btn", onclick: () => doUpdate(url) }, "Обновить"));
   box.classList.remove("hidden");
   if (!updAsked) {
     updAsked = true;
-    modal("Доступна новая версия", h("div", {}, "Скачайте установщик и запустите его: приложение обновится, чаты сохранятся."),
-      [["Позже", closeModal], ["Обновить", () => { closeModal(); window.open(url); }, true]]);
+    modal("Доступна новая версия", h("div", {}, "Приложение само скачает обновление, установит его и перезапустится. Чаты сохранятся."),
+      [["Позже", closeModal], ["Обновить", () => { closeModal(); doUpdate(url); }, true]]);
   }
 }
 async function checkUpdate() {

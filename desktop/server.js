@@ -2,11 +2,15 @@ const http = require("http");
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const https = require("https");
+const os = require("os");
+const { spawn } = require("child_process");
 
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css", ".png": "image/png", ".svg": "image/svg+xml", ".json": "application/json" };
 
 // Вход через Google делается в обычном браузере, а токен передаётся приложению через этот локальный сервер.
-function createServer(ROOT, port) {
+function createServer(ROOT, port, quitApp) {
+  const upd = { state: "idle", pct: 0 };
   const pending = new Map(); // nonce -> { token, at }
   const json = (res, code, obj) => { res.writeHead(code, { "Content-Type": "application/json", "Cache-Control": "no-store" }); res.end(JSON.stringify(obj)); };
   const okHost = (req) => {
@@ -44,6 +48,38 @@ function createServer(ROOT, port) {
         return;
       }
       return json(res, 404, { error: "unknown" });
+    }
+    if (p === "/update/status") return json(res, 200, upd);
+    if (p === "/update/start" && req.method === "POST") {
+      if (!okHost(req)) return json(res, 403, { error: "forbidden" });
+      let body = "";
+      req.on("data", (c) => { body += c; if (body.length > 5000) req.destroy(); });
+      req.on("end", () => {
+        let u = "";
+        try { u = JSON.parse(body).url || ""; } catch (e) {}
+        if (!u.startsWith("https://github.com/slavadashkov12/StyleConnect/releases/download/")) return json(res, 400, { error: "bad url" });
+        if (upd.state === "downloading") return json(res, 200, upd);
+        upd.state = "downloading"; upd.pct = 0;
+        const file = path.join(os.tmpdir(), "StyleConnect-Update.exe");
+        const get = (link, hops) => {
+          https.get(link, { headers: { "User-Agent": "StyleConnect" } }, (r) => {
+            if (r.statusCode >= 300 && r.statusCode < 400 && r.headers.location && hops < 5) { r.resume(); return get(r.headers.location, hops + 1); }
+            if (r.statusCode !== 200) { upd.state = "error"; return r.resume(); }
+            const total = Number(r.headers["content-length"] || 0); let got = 0;
+            const out = fs.createWriteStream(file);
+            r.on("data", (d) => { got += d.length; if (total) upd.pct = Math.floor(got * 100 / total); });
+            r.pipe(out);
+            out.on("finish", () => {
+              upd.state = "installing"; upd.pct = 100;
+              try { spawn(file, ["/S", "--force-run"], { detached: true, stdio: "ignore" }).unref(); } catch (e) { upd.state = "error"; return; }
+              setTimeout(() => quitApp && quitApp(), 1500);
+            });
+          }).on("error", () => { upd.state = "error"; });
+        };
+        get(u, 0);
+        json(res, 200, upd);
+      });
+      return;
     }
     if (p === "/version") { // версия установленного приложения (её ставит сборка)
       try { return json(res, 200, { version: JSON.parse(fs.readFileSync(path.join(ROOT, "..", "package.json"), "utf8")).version }); }

@@ -138,6 +138,7 @@ class MainActivity : ComponentActivity() {
     private var updateUrl by mutableStateOf<String?>(null)
     private var updateAsk by mutableStateOf(false)
     private var updateChecked = 0L
+    private var updateStatus by mutableStateOf("")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -215,8 +216,54 @@ class MainActivity : ComponentActivity() {
         }.start()
     }
 
+    /** Downloads the new APK inside the app and opens the system installer. */
     private fun openUpdate(url: String) {
-        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) { }
+        if (updateStatus.startsWith("Загрузка")) return
+        if (Build.VERSION.SDK_INT >= 26 && !packageManager.canRequestPackageInstalls()) {
+            android.widget.Toast.makeText(this, "Разрешите установку из StyleConnect и нажмите «Обновить» ещё раз", android.widget.Toast.LENGTH_LONG).show()
+            try {
+                startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:$packageName")))
+            } catch (_: Exception) { }
+            return
+        }
+        updateStatus = "Загрузка 0%"
+        Thread {
+            try {
+                val dir = File(cacheDir, "updates")
+                dir.mkdirs()
+                val f = File(dir, "StyleConnect.apk")
+                val c = URL(url).openConnection() as java.net.HttpURLConnection
+                c.connectTimeout = 20000
+                c.readTimeout = 30000
+                val total = c.contentLengthLong
+                var done = 0L
+                var shown = -1
+                c.inputStream.use { input ->
+                    f.outputStream().use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = input.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            done += n
+                            val pct = if (total > 0) (done * 100 / total).toInt() else 0
+                            if (pct != shown) { shown = pct; runOnUiThread { updateStatus = "Загрузка $pct%" } }
+                        }
+                    }
+                }
+                runOnUiThread { updateStatus = ""; installApk(f) }
+            } catch (_: Exception) {
+                runOnUiThread { updateStatus = "Не удалось скачать. Нажмите ещё раз" }
+            }
+        }.start()
+    }
+
+    private fun installApk(f: File) {
+        try {
+            val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.files", f)
+            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK))
+        } catch (_: Exception) { updateStatus = "Не удалось открыть установщик" }
     }
 
     private fun loadContacts() {
@@ -810,7 +857,7 @@ class MainActivity : ComponentActivity() {
                 Row(Modifier.fillMaxWidth().background(colors.primary).clickable { openUpdate(u) }.padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Text("⬇️ Доступна новая версия", Modifier.weight(1f), color = colors.onPrimary, fontWeight = FontWeight.SemiBold)
-                    Text("Обновить", color = colors.onPrimary)
+                    Text(updateStatus.ifEmpty { "Обновить" }, color = colors.onPrimary)
                 }
             }
             Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -866,7 +913,7 @@ class MainActivity : ComponentActivity() {
         if (updateAsk && newUrl != null) AlertDialog(
             onDismissRequest = { updateAsk = false },
             title = { Text("Доступна новая версия") },
-            text = { Text("Скачайте обновление и установите его поверх текущего приложения. Ваши чаты сохранятся.") },
+            text = { Text("Приложение скачает обновление и предложит установить его. Подтвердите установку, затем откройте StyleConnect. Чаты сохранятся.") },
             confirmButton = { TextButton(onClick = { openUpdate(newUrl); updateAsk = false }) { Text("Обновить") } },
             dismissButton = { TextButton(onClick = { updateAsk = false }) { Text("Позже") } }
         )
