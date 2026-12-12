@@ -132,6 +132,9 @@ class MainActivity : ComponentActivity() {
     private var playingUrl by mutableStateOf<String?>(null)
     private var recFile: File? = null
     private var inForeground by mutableStateOf(false)
+    private var updateUrl by mutableStateOf<String?>(null)
+    private var updateAsk by mutableStateOf(false)
+    private var updateChecked = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -173,6 +176,44 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         intent.getStringExtra("open")?.let { open = it }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun currentVersion(): Long {
+        val info = packageManager.getPackageInfo(packageName, 0)
+        return if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+    }
+
+    /** Looks for a newer APK among the GitHub releases published by the build. */
+    private fun checkUpdate() {
+        if (System.currentTimeMillis() - updateChecked < 30 * 60 * 1000L) return
+        updateChecked = System.currentTimeMillis()
+        Thread {
+            try {
+                val c = URL("https://api.github.com/repos/slavadashkov12/StyleConnect/releases?per_page=30")
+                    .openConnection() as java.net.HttpURLConnection
+                c.connectTimeout = 10000
+                c.readTimeout = 10000
+                c.setRequestProperty("Accept", "application/vnd.github+json")
+                val body = c.inputStream.bufferedReader().use { it.readText() }
+                val list = org.json.JSONArray(body)
+                val mine = currentVersion()
+                for (i in 0 until list.length()) {
+                    val r = list.getJSONObject(i)
+                    val tag = r.optString("tag_name")
+                    if (!tag.startsWith("apk-")) continue
+                    val n = tag.removePrefix("apk-").toLongOrNull() ?: continue
+                    val assets = r.optJSONArray("assets")
+                    val url = if (assets != null && assets.length() > 0) assets.getJSONObject(0).optString("browser_download_url") else ""
+                    if (n > mine && url.isNotEmpty()) runOnUiThread { updateUrl = url; updateAsk = true }
+                    break
+                }
+            } catch (_: Exception) { }
+        }.start()
+    }
+
+    private fun openUpdate(url: String) {
+        try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } catch (_: Exception) { }
     }
 
     private fun loadContacts() {
@@ -737,6 +778,7 @@ class MainActivity : ComponentActivity() {
         var creating by remember { mutableStateOf(false) }
         val me = Repo.me ?: return
         val colors = MaterialTheme.colorScheme
+        LaunchedEffect(Unit) { checkUpdate() }
         val q = search.trim().lowercase().removePrefix("@")
         val list = Repo.people.values
             .filter { p -> q.isEmpty() || p.name.lowercase().contains(q) || p.handle.contains(q) ||
@@ -750,6 +792,13 @@ class MainActivity : ComponentActivity() {
                     Text("@" + me.handle, fontSize = 13.sp, color = colors.onSurfaceVariant)
                 }
                 TextButton(onClick = { creating = true }) { Text("👥", fontSize = 22.sp) }
+            }
+            updateUrl?.let { u ->
+                Row(Modifier.fillMaxWidth().background(colors.primary).clickable { openUpdate(u) }.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text("⬇️ Доступна новая версия", Modifier.weight(1f), color = colors.onPrimary, fontWeight = FontWeight.SemiBold)
+                    Text("Обновить", color = colors.onPrimary)
+                }
             }
             Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 Input(search, { search = it }, "Поиск по @имени", Modifier.weight(1f), 1)
@@ -797,6 +846,14 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        val newUrl = updateUrl
+        if (updateAsk && newUrl != null) AlertDialog(
+            onDismissRequest = { updateAsk = false },
+            title = { Text("Доступна новая версия") },
+            text = { Text("Скачайте обновление и установите его поверх текущего приложения. Ваши чаты сохранятся.") },
+            confirmButton = { TextButton(onClick = { openUpdate(newUrl); updateAsk = false }) { Text("Обновить") } },
+            dismissButton = { TextButton(onClick = { updateAsk = false }) { Text("Позже") } }
+        )
         if (creating) {
             var title by remember { mutableStateOf("") }
             var chosen by remember { mutableStateOf(setOf<String>()) }

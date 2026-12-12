@@ -58,6 +58,8 @@ textarea.f{resize:none}
 #recBar{align-items:center}#recBar .dot{color:var(--danger)}
 #editBar{display:flex;gap:10px;align-items:center;padding:6px 14px;border-bottom:1px solid var(--line);font-size:13px}
 #editBar div{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#editBar b{color:var(--accent)}
+#upd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;background:var(--accent);color:#fff;font-weight:600}
+#upd .btn{background:#fff;color:var(--accent);padding:6px 14px}
 #sbar{display:flex;gap:8px;padding:6px 12px;background:var(--panel);border-bottom:1px solid var(--line)}
 #sq{flex:1;padding:9px 14px;border-radius:20px;border:0;background:var(--input);color:var(--text);font:inherit;outline:0}
 #replyBar{display:flex;gap:10px;align-items:center;padding:6px 14px;border-bottom:1px solid var(--line);font-size:13px}
@@ -113,6 +115,7 @@ textarea.f{resize:none}
   <aside id="side">
     <header><button class="round" id="menuBtn" title="Меню">☰</button><div id="me"></div></header>
     <input id="search" placeholder="Поиск. Чтобы найти человека — @имя и Enter">
+    <div id="upd" class="hidden"></div>
     <div id="note"></div>
     <div id="list"></div>
   </aside>

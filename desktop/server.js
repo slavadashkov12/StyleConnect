@@ -45,6 +45,10 @@ function createServer(ROOT, port) {
       }
       return json(res, 404, { error: "unknown" });
     }
+    if (p === "/version") { // версия установленного приложения (её ставит сборка)
+      try { return json(res, 200, { version: JSON.parse(fs.readFileSync(path.join(ROOT, "..", "package.json"), "utf8")).version }); }
+      catch (e) { return json(res, 404, { error: "none" }); }
+    }
     let rel = decodeURIComponent(p);
     if (rel === "/") rel = "/index.html";
     const file = path.join(ROOT, path.normalize(rel));

@@ -102,12 +102,37 @@ $("pSave").onclick = async () => {
   } catch (e) { $("pErr").textContent = "Это @имя занято или нет доступа"; }
 };
 
+let appVer = "", appNum = 0, updTimer = null, updAsked = false;
+function showUpdate(url) {
+  const box = $("upd"); box.innerHTML = "";
+  box.append(h("span", {}, "⬇️ Доступна новая версия"), h("button", { class: "btn", onclick: () => window.open(url) }, "Обновить"));
+  box.classList.remove("hidden");
+  if (!updAsked) {
+    updAsked = true;
+    modal("Доступна новая версия", h("div", {}, "Скачайте установщик и запустите его: приложение обновится, чаты сохранятся."),
+      [["Позже", closeModal], ["Обновить", () => { closeModal(); window.open(url); }, true]]);
+  }
+}
+async function checkUpdate() {
+  try {
+    if (!appNum) { // версия известна только в установленном приложении для Windows
+      const r = await fetch("/version");
+      if (!r.ok || !(r.headers.get("content-type") || "").includes("json")) return;
+      appVer = String((await r.json()).version || ""); appNum = Number(appVer.split(".").pop()) || 1;
+    }
+    const rs = await (await fetch("https://api.github.com/repos/slavadashkov12/StyleConnect/releases?per_page=30")).json();
+    const rel = rs.find((x) => (x.tag_name || "").startsWith("win-"));
+    const url = rel && rel.assets && rel.assets[0] && rel.assets[0].browser_download_url;
+    if (rel && url && Number(rel.tag_name.slice(4)) > appNum) showUpdate(url);
+  } catch (e) {}
+}
+
 function stopAll() {
   stops.forEach((f) => f()); stops = [];
   userStops.forEach((f) => f()); userStops.clear();
   chats.forEach((c) => c.pv && c.pv());
   if (offMsgs) offMsgs(); offMsgs = null;
-  clearInterval(pinger); clearInterval(ticker);
+  clearInterval(pinger); clearInterval(ticker); clearInterval(updTimer); $("upd").classList.add("hidden");
   users.clear(); chats.clear(); current = null; curDocs = []; closeInfo();
   $("list").innerHTML = ""; ["head", "msgs", "bar", "blockBar"].forEach((x) => $(x).classList.add("hidden"));
   $("empty").classList.remove("hidden"); $("app").classList.remove("inchat");
@@ -154,6 +179,7 @@ function start() {
   const ping = () => updateDoc(doc(db, "users", me.uid), { seen: serverTimestamp() }).catch(() => {});
   ping(); pinger = setInterval(ping, 60000);
   ticker = setInterval(() => { renderHead(); renderList(); }, 3000);
+  checkUpdate(); updTimer = setInterval(checkUpdate, 30 * 60 * 1000);
 }
 
 function upsert(id, fields) {
@@ -282,7 +308,7 @@ $("menuBtn").onclick = (e) => {
   e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect();
   menuAt({ clientX: r.left, clientY: r.bottom + 4 }, [
     ["👤 Мой профиль", editProfile], ["👥 Новая группа", newGroup],
-    ["⭐ Избранное", () => openWith(me.uid)], ["ℹ️ Версия 1.4 · push " + (PUSH_URL.startsWith("http") ? "включён" : "выключен"), () => {}], ["⎋ Выйти", () => signOut(auth), true]]);
+    ["⭐ Избранное", () => openWith(me.uid)], ["ℹ️ Версия " + (appVer || "сайт") + " · push " + (PUSH_URL.startsWith("http") ? "включён" : "выключен"), () => {}], ["⎋ Выйти", () => signOut(auth), true]]);
 };
 
 /* ---------- модальные окна ---------- */
