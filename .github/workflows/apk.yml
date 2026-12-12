@@ -1,5 +1,15 @@
 name: APK
-on: [push, workflow_dispatch]
+on:
+  push:
+    paths:
+      - 'app/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - '.github/workflows/apk.yml'
+  workflow_dispatch:
+permissions:
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -21,3 +31,10 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
       - uses: actions/upload-artifact@v4
         with: { name: StyleConnect-apk, path: app/build/outputs/apk/debug/app-debug.apk }
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk StyleConnect.apk
+          gh release create "apk-${{ github.run_number }}" StyleConnect.apk --target "${{ github.sha }}" --title "Android ${{ github.run_number }}" --notes "Сборка Android номер ${{ github.run_number }}"

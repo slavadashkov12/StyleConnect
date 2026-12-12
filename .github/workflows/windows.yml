@@ -7,6 +7,9 @@ on:
       - 'desktop/**'
       - '.github/workflows/windows.yml'
 
+permissions:
+  contents: write
+
 jobs:
   build:
     runs-on: windows-latest
@@ -17,6 +20,9 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 20
+      - name: Set version
+        run: npm pkg set version=1.0.${{ github.run_number }}
+        working-directory: desktop
       - name: Install
         run: npm install
         working-directory: desktop
@@ -27,3 +33,10 @@ jobs:
         with:
           name: StyleConnect-Windows
           path: desktop/dist/StyleConnect-Setup.exe
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "win-${{ github.run_number }}" desktop/dist/StyleConnect-Setup.exe --target "${{ github.sha }}" --title "Windows ${{ github.run_number }}" --notes "Сборка Windows номер ${{ github.run_number }}"
