@@ -733,7 +733,7 @@ class MainActivity : ComponentActivity() {
                 Main("Сохранить", name.isNotBlank() && handle.isNotBlank()) { Repo.updateProfile(name, handle, bio) }
                 Text("🔔 Уведомления: " + Repo.pushStatus, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 TextButton(onClick = { Repo.registerPush() }) { Text("Включить уведомления заново") }
-                TextButton(onClick = { Repo.setHideSeen(!Repo.hideSeen) }) {
+                TextButton(onClick = { Repo.changeHideSeen(!Repo.hideSeen) }) {
                     Text("🙈 Скрывать «был(а) в сети»: " + (if (Repo.hideSeen) "да" else "нет"))
                 }
                 if (Repo.info.isNotEmpty()) Text(Repo.info, textAlign = TextAlign.Center)

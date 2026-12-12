@@ -378,7 +378,7 @@ object Repo {
             .addOnFailureListener { info = "Ссылка недействительна или устарела" }
     }
 
-    fun setHideSeen(on: Boolean) {
+    fun changeHideSeen(on: Boolean) {
         val uid = me?.uid ?: return
         hideSeen = on
         val u = db.collection("users").document(uid)
