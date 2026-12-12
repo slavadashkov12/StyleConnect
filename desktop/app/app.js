@@ -160,23 +160,23 @@ function start() {
   stops.push(onSnapshot(query(collection(db, "chats"), where("members", "array-contains", me.uid)), (s) => {
     s.docs.forEach((d) => {
       const x = d.data(), other = x.members.find((m) => m !== me.uid) || me.uid;
-      upsert(d.id, { group: false, other, typing: x.typing || {}, order: Math.max(ms(x.updated), chats.get(d.id)?.order || 0), path: `chats/${d.id}/messages` });
+      upsert(d.id, { group: false, other, pin: x.pin || null, typing: x.typing || {}, order: Math.max(ms(x.updated), chats.get(d.id)?.order || 0), path: `chats/${d.id}/messages` });
       watchUser(other);
     });
-    renderList();
+    renderList(); renderHead();
   }, (e) => note("Нет доступа к чатам: " + e.code, 10000)));
   stops.push(onSnapshot(query(collection(db, "groups"), where("members", "array-contains", me.uid)), (s) => {
     const ids = new Set(s.docs.map((d) => d.id));
     [...chats.values()].filter((c) => c.group && !ids.has(c.id)).forEach((c) => { c.pv && c.pv(); chats.delete(c.id); if (current === c.id) closeChat(); });
     s.docs.forEach((d) => {
       const g = d.data();
-      upsert(d.id, { group: true, name: g.name, members: g.members, admins: g.admins || [], owner: g.owner, order: Math.max(ms(g.created), chats.get(d.id)?.order || 0), path: `groups/${d.id}/messages` });
+      upsert(d.id, { group: true, pin: g.pin || null, inv: g.inv || "", name: g.name, members: g.members, admins: g.admins || [], owner: g.owner, order: Math.max(ms(g.created), chats.get(d.id)?.order || 0), path: `groups/${d.id}/messages` });
       g.members.forEach(watchUser);
     });
     renderList(); renderHead(); renderBar();
     if (pendingOpen && chats.has(pendingOpen)) { openChat(pendingOpen); pendingOpen = null; }
   }, () => {}));
-  const ping = () => updateDoc(doc(db, "users", me.uid), { seen: serverTimestamp() }).catch(() => {});
+  const ping = () => mineDoc().hideSeen || updateDoc(doc(db, "users", me.uid), { seen: serverTimestamp() }).catch(() => {});
   ping(); pinger = setInterval(ping, 60000);
   ticker = setInterval(() => { renderHead(); renderList(); }, 3000);
   checkUpdate(); updTimer = setInterval(checkUpdate, 30 * 60 * 1000);
@@ -210,7 +210,16 @@ function refreshPreview(c) {
   const v = (c.pdocs || []).filter((d) => vis(c, d));
   c.last = v.length ? v[v.length - 1].data() : null;
   if (c.last) c.order = Math.max(c.order || 0, ms(c.last.time));
-  c.unread = c.group ? 0 : v.filter((d) => d.data().from !== me.uid && d.data().status !== "read").length;
+  if (c.group) {
+    const gr = (mineDoc().gread || {})[c.id], lastT = c.last ? ms(c.last.time) : 0;
+    if (gr === undefined) {
+      if (lastT && users.has(me.uid) && c.gbase !== lastT) { c.gbase = lastT; updateDoc(doc(db, "users", me.uid), { ["gread." + c.id]: lastT }).catch(() => {}); }
+      c.unread = 0; c.ment = false;
+    } else {
+      const nw = v.filter((d) => d.data().from !== me.uid && ms(d.data().time) > gr);
+      c.unread = nw.length; c.ment = nw.some((d) => mentionsMe(d.data().text));
+    }
+  } else { c.unread = v.filter((d) => d.data().from !== me.uid && d.data().status !== "read").length; c.ment = false; }
 }
 
 function notify(c, m) {
@@ -239,6 +248,13 @@ const vis = (c, d) => { // скрытые «у меня» и очищенные 
   return !(cl && t && t <= cl);
 };
 const authorName = (m, c) => m.from === me.uid ? me.name : (users.get(m.from)?.name || nameOf(c));
+const fmtSeen = (u) => {
+  if (!u) return "";
+  if (u.hideSeen) return "был(а) недавно";
+  const seen = ms(u.seen);
+  return seen && Date.now() - seen < 120000 ? "в сети" : seen ? "был(а) " + new Date(seen).toLocaleString("ru", { hour: "2-digit", minute: "2-digit", day: "numeric", month: "short" }) : "";
+};
+const mentionsMe = (t) => !!t && new RegExp("(^|[^A-Za-z0-9_])@" + (me.handle || "").replace(/[^A-Za-z0-9_]/g, "") + "(?![A-Za-z0-9_])", "i").test(t);
 const isTyping = (c) => !c.group && c.other !== me.uid && Date.now() - (c.typing?.[c.other] || 0) < 5000;
 function preview(m) {
   if (!m) return "";
@@ -263,7 +279,7 @@ function renderList() {
       oncontextmenu: (e) => { e.preventDefault(); menuAt(e, [[pins.has(c.id) ? "Открепить" : "Закрепить", () => togglePin(c.id)]]); } },
       av(nameOf(c), avatarOf(c)),
       h("div", { class: "t" }, h("b", {}, (pins.has(c.id) ? "📌 " : "") + (isMuted(c) ? "🔕 " : "") + nameOf(c)), sub),
-      h("div", { class: "r" }, h("small", {}, c.last ? hhmm(ms(c.last.time)) : ""), c.unread ? h("span", { class: "badge" }, String(c.unread)) : null));
+      h("div", { class: "r" }, h("small", {}, c.last ? hhmm(ms(c.last.time)) : ""), c.ment ? h("span", { class: "badge", style: "margin-right:4px" }, "@") : null, c.unread ? h("span", { class: "badge" }, String(c.unread)) : null));
     box.append(row);
   });
 }
@@ -307,7 +323,8 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeMen
 $("menuBtn").onclick = (e) => {
   e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect();
   menuAt({ clientX: r.left, clientY: r.bottom + 4 }, [
-    ["👤 Мой профиль", editProfile], ["👥 Новая группа", newGroup],
+    ["👤 Мой профиль", editProfile], ["👥 Новая группа", newGroup], ["🔗 Вступить по ссылке", joinGroup],
+    [(mineDoc().hideSeen ? "👁 Показывать" : "🙈 Скрывать") + " «был(а) в сети»", () => updateDoc(doc(db, "users", me.uid), mineDoc().hideSeen ? { hideSeen: false, seen: serverTimestamp() } : { hideSeen: true, seen: deleteField() }).catch((x) => note("Не удалось: " + x.code))],
     ["⭐ Избранное", () => openWith(me.uid)], ["ℹ️ Версия " + (appVer || "сайт") + " · push " + (PUSH_URL.startsWith("http") ? "включён" : "выключен"), () => {}], ["⎋ Выйти", () => signOut(auth), true]]);
 };
 
@@ -427,10 +444,10 @@ function renderHead() {
   else if (c.other === me.uid) sub = "Ваши заметки";
   else if (isTyping(c)) sub = "печатает…";
   else {
-    const seen = ms(users.get(c.other)?.seen);
-    sub = seen && Date.now() - seen < 120000 ? "в сети" : seen ? "был(а) " + new Date(seen).toLocaleString("ru", { hour: "2-digit", minute: "2-digit", day: "numeric", month: "short" }) : "";
+    sub = fmtSeen(users.get(c.other));
   }
   $("hsub").textContent = sub; $("hsub").classList.toggle("typing", sub === "печатает…");
+  renderPin();
 }
 $("headInfo").onclick = () => $("info").classList.contains("hidden") ? showInfo() : closeInfo();
 $("back").onclick = () => { $("app").classList.remove("inchat"); };
@@ -450,8 +467,44 @@ async function block(uid, on) {
   catch (e) { note("Не удалось: " + e.code); }
 }
 
+function renderPin() {
+  const c = cur(), box = $("pinbar"); if (!c) return;
+  box.innerHTML = "";
+  box.classList.toggle("hidden", !c.pin);
+  if (!c.pin) return;
+  box.append(h("div", { class: "pt", onclick: () => { const el = $("msgs").querySelector(`[data-id="${c.pin.id}"]`); el && el.scrollIntoView({ block: "center" }); } }, "📌 " + (c.pin.text || "Сообщение")),
+    h("button", { class: "round", title: "Открепить", onclick: () => pinMsg(null) }, "✕"));
+}
+async function pinMsg(d) {
+  const c = cur(); if (!c) return;
+  const value = d ? { id: d.id, text: preview(d.data()).slice(0, 100) } : deleteField();
+  try {
+    if (c.group) await updateDoc(doc(db, "groups", c.id), { pin: value });
+    else await setDoc(doc(db, "chats", c.id), { members: c.id.split("_"), pin: value }, { merge: true });
+  } catch (e) { note(c.group ? "Закреплять в группе могут только админы" : "Не удалось: " + e.code); }
+}
+async function inviteLink(reset) {
+  const c = cur(); if (!c || !c.group) return;
+  let code = reset ? "" : c.inv;
+  try {
+    if (!code) { code = crypto.randomUUID().replace(/-/g, "").slice(0, 12); await updateDoc(doc(db, "groups", c.id), { inv: code }); c.inv = code; }
+    const link = `sc-join:${c.id}:${code}`;
+    await navigator.clipboard?.writeText(link); note("Ссылка-приглашение скопирована — отправьте её другу", 6000);
+  } catch (e) { note("Ссылку создают админы группы"); }
+}
+function joinGroup() {
+  const inp = h("input", { class: "f", placeholder: "sc-join:…" }), err = h("div", { class: "err" });
+  modal("Вступить в группу", h("div", { class: "col" }, h("div", { class: "mut" }, "Вставьте ссылку-приглашение от админа группы."), inp, err), [
+    ["Отмена", closeModal],
+    ["Вступить", async () => {
+      const m = inp.value.match(/sc-join:([A-Za-z0-9]{10,40}):([A-Za-z0-9]{8,40})/);
+      if (!m) return (err.textContent = "Это не ссылка-приглашение");
+      try { await updateDoc(doc(db, "groups", m[1]), { members: arrayUnion(me.uid), jc: m[2] }); pendingOpen = m[1]; closeModal(); }
+      catch (e) { err.textContent = "Ссылка недействительна или устарела"; }
+    }, true]]);
+}
 function linkify(t) {
-  return t.split(/(https?:\/\/[^\s]+)/g).map((p, i) => i % 2 ? h("a", { href: p, target: "_blank", rel: "noopener" }, p) : p);
+  return t.split(/(https?:\/\/[^\s]+|@[A-Za-z0-9_]{3,20})/g).map((p, i) => i % 2 ? (p[0] === "@" ? h("span", { class: "men" }, p) : h("a", { href: p, target: "_blank", rel: "noopener" }, p)) : p);
 }
 const tick = (m) => m.status === "read" ? h("span", { class: "tk read" }, "✓✓") : m.status === "delivered" ? h("span", { class: "tk" }, "✓✓") : h("span", { class: "tk" }, "✓");
 
@@ -500,6 +553,7 @@ function msgMenu(e, d) {
   const items = [];
   items.push(["↩️ Ответить", () => startReply(d)]);
   items.push(["↪️ Переслать", () => forwardDialog(d)]);
+  items.push(["📌 Закрепить", () => pinMsg(d)]);
   if (m.text) items.push(["📋 Копировать", () => navigator.clipboard?.writeText(m.text)]);
   if (mine && m.text && !m.url) items.push(["✏️ Изменить", () => startEdit(d)]);
   items.push(["🙈 Удалить у меня", () => updateDoc(d.ref, { hidden: arrayUnion(me.uid) }).catch((x) => note("Не удалось: " + x.code))]);
@@ -512,7 +566,12 @@ function react(d, emoji) {
 }
 
 function markRead() {
-  const c = cur(); if (!c || c.group || !document.hasFocus()) return;
+  const c = cur(); if (!c || !document.hasFocus()) return;
+  if (c.group) {
+    const t = Math.max(0, ...curDocs.map((d) => ms(d.data().time)));
+    if (t && c.gset !== t && t > ((mineDoc().gread || {})[c.id] || 0)) { c.gset = t; updateDoc(doc(db, "users", me.uid), { ["gread." + c.id]: t }).catch(() => {}); }
+    return;
+  }
   curDocs.forEach((d) => { const m = d.data(); if (m.from !== me.uid && m.status !== "read" && !d.metadata.hasPendingWrites) updateDoc(d.ref, { status: "read" }).catch(() => {}); });
 }
 window.addEventListener("focus", markRead);
@@ -563,6 +622,7 @@ $("hmenu").onclick = (e) => {
     ["🔍 Поиск по сообщениям", () => { $("sbar").classList.remove("hidden"); $("sq").focus(); }],
     [isMuted(c) ? "🔔 Включить звук" : "🔕 Отключить звук", () =>
       updateDoc(doc(db, "users", me.uid), { muted: isMuted(c) ? arrayRemove(keyOf(c)) : arrayUnion(keyOf(c)) }).catch((x) => note("Не удалось: " + x.code))],
+    ...(c.group && c.admins?.includes(me.uid) ? [["🔗 Ссылка-приглашение", () => inviteLink(false)], ["♻️ Сбросить ссылку", () => inviteLink(true)]] : []),
     ["🧹 Очистить историю", () => {
       if (!confirm("Очистить историю? Сообщения исчезнут только у вас.")) return;
       const last = Math.max(0, ...curDocs.map((d) => ms(d.data().time))) || Date.now();
@@ -676,10 +736,9 @@ function showInfo(uid) {
     const u = users.get(target) || {}; watchUser(target);
     const big = av(u.name, u.avatar, 120); if (u.avatar) { big.classList.add("click"); big.onclick = () => zoom(u.avatar); }
     const id = chatIdOf(me.uid, target);
-    const seen = ms(u.seen);
     const common = [...chats.values()].filter((g) => g.group && g.members.includes(target) && target !== me.uid);
     box.append(h("div", { class: "pbody" }, big, h("h2", {}, u.name || "…"),
-      h("small", { class: "mut" }, seen && Date.now() - seen < 120000 ? "в сети" : seen ? "был(а) " + new Date(seen).toLocaleString("ru", { hour: "2-digit", minute: "2-digit", day: "numeric", month: "short" }) : ""),
+      h("small", { class: "mut" }, fmtSeen(u)),
       h("div", { class: "kv" }, h("small", {}, "Имя пользователя"), h("div", {}, "@" + (u.handle || ""))),
       u.bio ? h("div", { class: "kv" }, h("small", {}, "О себе"), h("div", {}, u.bio)) : null,
       h("div", { class: "actions" },

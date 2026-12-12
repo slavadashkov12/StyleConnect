@@ -576,6 +576,7 @@ class MainActivity : ComponentActivity() {
                     if (person != null) {
                         val status = when {
                             uid == myId -> "Ваши заметки"
+                            person.hid -> "был(а) недавно"
                             person.seen > 0 && now - person.seen < 120000 -> "в сети"
                             person.seen > 0 -> "был(а) " + (if (day(person.seen) == day(now)) "в " + clock(person.seen) else day(person.seen))
                             else -> ""
@@ -732,6 +733,9 @@ class MainActivity : ComponentActivity() {
                 Main("Сохранить", name.isNotBlank() && handle.isNotBlank()) { Repo.updateProfile(name, handle, bio) }
                 Text("🔔 Уведомления: " + Repo.pushStatus, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 TextButton(onClick = { Repo.registerPush() }) { Text("Включить уведомления заново") }
+                TextButton(onClick = { Repo.setHideSeen(!Repo.hideSeen) }) {
+                    Text("🙈 Скрывать «был(а) в сети»: " + (if (Repo.hideSeen) "да" else "нет"))
+                }
                 if (Repo.info.isNotEmpty()) Text(Repo.info, textAlign = TextAlign.Center)
                 TextButton(onClick = { tab = 0; open = null; profile = null; contacts = null; registered.clear(); Repo.signOut() }) {
                     Text("Выйти", color = MaterialTheme.colorScheme.error)
@@ -776,6 +780,8 @@ class MainActivity : ComponentActivity() {
     private fun Chats() {
         var search by remember { mutableStateOf("") }
         var creating by remember { mutableStateOf(false) }
+        var joining by remember { mutableStateOf(false) }
+        var joinText by remember { mutableStateOf("") }
         val me = Repo.me ?: return
         val colors = MaterialTheme.colorScheme
         LaunchedEffect(Unit) { checkUpdate() }
@@ -791,6 +797,7 @@ class MainActivity : ComponentActivity() {
                     Text("StyleConnect", fontSize = 21.sp, fontWeight = FontWeight.Bold)
                     Text("@" + me.handle, fontSize = 13.sp, color = colors.onSurfaceVariant)
                 }
+                TextButton(onClick = { joining = true }) { Text("🔗", fontSize = 20.sp) }
                 TextButton(onClick = { creating = true }) { Text("👥", fontSize = 22.sp) }
             }
             updateUrl?.let { u ->
@@ -820,7 +827,7 @@ class MainActivity : ComponentActivity() {
                 items(list, key = { it.uid }) { p ->
                     val history = Repo.messages[p.uid].orEmpty()
                     val last = history.lastOrNull()
-                    val unread = if (p.group) 0 else history.count { !it.mine && it.status != "read" }
+                    val unread = if (p.group) Repo.groupUnread(p.uid) else history.count { !it.mine && it.status != "read" }
                     Row(Modifier.fillMaxWidth().combinedClickable(onClick = { Repo.info = ""; open = p.uid }, onLongClick = { Repo.togglePin(p.uid) })
                         .padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
                         Avatar(p.name, 54, url = p.avatar)
@@ -836,6 +843,9 @@ class MainActivity : ComponentActivity() {
                                 Text(last?.let { (if (p.group) (if (it.mine) "Вы" else Repo.person(it.from)?.name.orEmpty()) + ": " else "") + preview(it) }
                                     ?: (if (p.group) "Группа" else "@" + p.handle), Modifier.weight(1f), fontSize = 15.sp, maxLines = 1,
                                     overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant)
+                                if (p.group && Repo.groupMentions(p.uid) > 0) Text("@", color = colors.onPrimary, fontSize = 12.sp,
+                                    modifier = Modifier.padding(end = 4.dp).background(colors.primary, CircleShape)
+                                        .padding(horizontal = 7.dp, vertical = 2.dp))
                                 if (unread > 0) Text(unread.toString(), color = colors.onPrimary, fontSize = 12.sp,
                                     modifier = Modifier.background(colors.primary, CircleShape)
                                         .padding(horizontal = 8.dp, vertical = 2.dp))
@@ -853,6 +863,19 @@ class MainActivity : ComponentActivity() {
             text = { Text("Скачайте обновление и установите его поверх текущего приложения. Ваши чаты сохранятся.") },
             confirmButton = { TextButton(onClick = { openUpdate(newUrl); updateAsk = false }) { Text("Обновить") } },
             dismissButton = { TextButton(onClick = { updateAsk = false }) { Text("Позже") } }
+        )
+        if (joining) AlertDialog(
+            onDismissRequest = { joining = false },
+            title = { Text("Вступить в группу") },
+            text = { Column {
+                Text("Вставьте ссылку-приглашение, которую прислал админ группы.", color = colors.onSurfaceVariant)
+                Spacer(Modifier.height(8.dp))
+                Field(joinText, { joinText = it }, "sc-join:…")
+            } },
+            confirmButton = { TextButton(enabled = joinText.isNotBlank(), onClick = {
+                Repo.joinByCode(joinText) { open = it }; joining = false; joinText = ""
+            }) { Text("Вступить") } },
+            dismissButton = { TextButton(onClick = { joining = false }) { Text("Отмена") } }
         )
         if (creating) {
             var title by remember { mutableStateOf("") }
@@ -940,6 +963,7 @@ class MainActivity : ComponentActivity() {
                             person.group -> person.members.size.toString() + " участников"
                             other == myId -> "Ваши заметки"
                             typingNow -> "печатает…"
+                            person.hid -> "был(а) недавно"
                             person.seen > 0 && now - person.seen < 120000 -> "в сети"
                             person.seen > 0 -> "был(а) " + (if (day(person.seen) == day(now)) "в " + clock(person.seen) else day(person.seen))
                             else -> "@" + person.handle
@@ -958,6 +982,22 @@ class MainActivity : ComponentActivity() {
                             onClick = { menuOpen = false; searching = true })
                         DropdownMenuItem(text = { Text(if (mutedHere) "🔔 Включить звук" else "🔕 Отключить звук") },
                             onClick = { menuOpen = false; Repo.toggleMute(other) })
+                        if (person?.group == true && myId != null && person.admins.contains(myId)) {
+                            DropdownMenuItem(text = { Text("🔗 Ссылка-приглашение") }, onClick = {
+                                menuOpen = false
+                                Repo.makeInvite(other) {
+                                    clipboard.setText(AnnotatedString(it))
+                                    android.widget.Toast.makeText(this@MainActivity, "Ссылка скопирована — отправьте её другу", android.widget.Toast.LENGTH_LONG).show()
+                                }
+                            })
+                            DropdownMenuItem(text = { Text("Сбросить ссылку") }, onClick = {
+                                menuOpen = false
+                                Repo.resetInvite(other) {
+                                    clipboard.setText(AnnotatedString(it))
+                                    android.widget.Toast.makeText(this@MainActivity, "Новая ссылка скопирована, старая не работает", android.widget.Toast.LENGTH_LONG).show()
+                                }
+                            })
+                        }
                         DropdownMenuItem(text = { Text("Очистить историю", color = colors.error) },
                             onClick = { menuOpen = false; confirmClear = true })
                     }
@@ -967,6 +1007,12 @@ class MainActivity : ComponentActivity() {
                 verticalAlignment = Alignment.CenterVertically) {
                 Input(needle, { needle = it }, "Поиск по сообщениям", Modifier.weight(1f), 1)
                 TextButton(onClick = { searching = false; needle = "" }) { Text("✕") }
+            }
+            Repo.pinned[other]?.let { pin ->
+                Row(Modifier.fillMaxWidth().background(colors.surface).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("📌 " + pin.second, Modifier.weight(1f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    TextButton(onClick = { Repo.pinMessage(other, null) }) { Text("✕") }
+                }
             }
             if (Repo.info.isNotEmpty()) Text(Repo.info, Modifier.fillMaxWidth().background(colors.surface).padding(horizontal = 16.dp))
             LazyColumn(Modifier.weight(1f).padding(horizontal = 8.dp), reverseLayout = true) {
@@ -979,6 +1025,17 @@ class MainActivity : ComponentActivity() {
                                 .background(colors.surface, CircleShape).padding(horizontal = 12.dp, vertical = 4.dp),
                                 fontSize = 12.sp, color = colors.onSurfaceVariant)
                         Bubble(m, if (person?.group == true && !m.mine) (Repo.person(m.from)?.name ?: "…") else null) { selected = m }
+                    }
+                }
+            }
+            if (person?.group == true) {
+                val w = draft.substringAfterLast(' ').substringAfterLast('\n')
+                if (w.startsWith("@")) {
+                    val q = w.drop(1).lowercase()
+                    val cands = person.members.mapNotNull { Repo.person(it) }
+                        .filter { it.uid != myId && it.handle.isNotEmpty() && it.handle.startsWith(q) }.take(4)
+                    if (cands.isNotEmpty()) Row(Modifier.fillMaxWidth().background(colors.surface).padding(horizontal = 8.dp)) {
+                        cands.forEach { c -> TextButton(onClick = { draft = draft.dropLast(w.length) + "@" + c.handle + " " }) { Text("@" + c.handle) } }
                     }
                 }
             }
@@ -1091,6 +1148,7 @@ class MainActivity : ComponentActivity() {
                     Column {
                         TextButton(onClick = { replying = m; editing = null; selected = null }) { Text("Ответить") }
                         TextButton(onClick = { forwarding = m; selected = null }) { Text("Переслать") }
+                        TextButton(onClick = { Repo.pinMessage(other, m); selected = null }) { Text("Закрепить") }
                         if (m.text.isNotEmpty()) TextButton(onClick = { clipboard.setText(AnnotatedString(m.text)); selected = null }) { Text("Копировать") }
                         TextButton(onClick = { Repo.deleteForMe(other, m.id); selected = null }) { Text("Удалить у меня") }
                         if (!m.mine && person != null && person.group && myId != null && person.admins.contains(myId)) {
@@ -1111,6 +1169,18 @@ class MainActivity : ComponentActivity() {
                 confirmButton = { TextButton(onClick = { selected = null }) { Text("Закрыть") } }
             )
         }
+    }
+
+    private fun mentionText(t: String, c: Color): AnnotatedString = androidx.compose.ui.text.buildAnnotatedString {
+        var last = 0
+        for (r in Regex("@[A-Za-z0-9_]{3,20}").findAll(t)) {
+            append(t.substring(last, r.range.first))
+            pushStyle(androidx.compose.ui.text.SpanStyle(color = c, fontWeight = FontWeight.SemiBold))
+            append(r.value)
+            pop()
+            last = r.range.last + 1
+        }
+        append(t.substring(last))
     }
 
     @Composable
@@ -1155,7 +1225,7 @@ class MainActivity : ComponentActivity() {
                         modifier = Modifier.clickable { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(m.url))) }
                             .padding(vertical = 4.dp))
                 }
-                if (m.text.isNotEmpty()) Text(m.text, color = textColor, fontSize = 16.sp)
+                if (m.text.isNotEmpty()) Text(mentionText(m.text, colors.primary), color = textColor, fontSize = 16.sp)
                 if (m.reactions.isNotEmpty()) Text(m.reactions, fontSize = 16.sp)
                 val mark = if (!m.mine) "" else when (m.status) {
                     "pending" -> " 🕓"

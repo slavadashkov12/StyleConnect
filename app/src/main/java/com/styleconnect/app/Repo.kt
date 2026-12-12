@@ -24,7 +24,7 @@ enum class Step { LOADING, SIGNED_OUT, PROFILE, READY }
 data class Person(val uid: String, val name: String, val handle: String, val key: String, val keyChanged: Boolean, val bio: String = "",
     val seen: Long = 0L, val blocked: List<String> = emptyList(),
     val avatar: String = "", val group: Boolean = false,
-    val members: List<String> = emptyList(), val admins: List<String> = emptyList())
+    val members: List<String> = emptyList(), val admins: List<String> = emptyList(), val hid: Boolean = false)
 
 /** status: pending, sent, delivered or read */
 data class Message(val id: String, val text: String, val mine: Boolean, val time: Long, val status: String,
@@ -49,6 +49,13 @@ object Repo {
     var busy by mutableStateOf(false)
     /** Chats (uid or group id) with notifications switched off, and when each history was cleared. Stored in the user document. */
     var muted by mutableStateOf(setOf<String>())
+    var hideSeen by mutableStateOf(false)
+    /** When each group was last read (time of its last message), stored in the user document. */
+    val gread = mutableStateMapOf<String, Long>()
+    private var greadLoaded = false
+    /** Pinned message of a chat or group: id to preview text. */
+    val pinned = mutableStateMapOf<String, Pair<String, String>>()
+    val invites = mutableStateMapOf<String, String>()
     val cleared = mutableStateMapOf<String, Long>()
     private var ownList: ListenerRegistration? = null
     var me by mutableStateOf<Person?>(null)
@@ -154,6 +161,9 @@ object Repo {
         ownList = db.collection("users").document(uid).addSnapshotListener { d, _ ->
             if (d == null || !d.exists()) return@addSnapshotListener
             muted = (d.get("muted") as? List<*>).orEmpty().filterIsInstance<String>().toSet()
+            hideSeen = d.getBoolean("hideSeen") == true
+            (d.get("gread") as? Map<*, *>)?.forEach { (k, v) -> if (k is String && v is Number) gread[k] = v.toLong() }
+            greadLoaded = true
             val map = d.get("cleared") as? Map<*, *>
             cleared.clear()
             map?.forEach { (k, v) -> if (k is String && v is Number) cleared[k] = v.toLong() }
@@ -165,13 +175,15 @@ object Repo {
             val ids = snap.documents.map { it.id }.toSet()
             (groupIds - ids).forEach { gid ->
                 groupListeners.remove(gid)?.remove(); groupIds.remove(gid)
-                people.remove(gid); messages.remove(gid); raw.remove(gid)
+                people.remove(gid); messages.remove(gid); raw.remove(gid); pinned.remove(gid); invites.remove(gid)
             }
             snap.documents.forEach { g ->
                 val gid = g.id
                 val members = (g.get("members") as? List<*>).orEmpty().filterIsInstance<String>()
                 val admins = (g.get("admins") as? List<*>).orEmpty().filterIsInstance<String>()
                 groupIds.add(gid)
+                (g.get("pin") as? Map<*, *>)?.let { pinned[gid] = Pair(it["id"] as? String ?: "", it["text"] as? String ?: "") } ?: pinned.remove(gid)
+                g.getString("inv")?.let { invites[gid] = it }
                 people[gid] = Person(gid, g.getString("name").orEmpty(), "", "", false, "", 0L, emptyList(), "", true, members, admins)
                 members.forEach { peek(it) }
                 if (!groupListeners.containsKey(gid))
@@ -187,6 +199,7 @@ object Repo {
                 val members = (chat.get("members") as? List<*>).orEmpty().filterIsInstance<String>()
                 val other = members.firstOrNull { it != uid } ?: return@forEach
                 watch(other)
+                (chat.get("pin") as? Map<*, *>)?.let { pinned[other] = Pair(it["id"] as? String ?: "", it["text"] as? String ?: "") } ?: pinned.remove(other)
                 val t = (chat.get("typing") as? Map<*, *>)?.get(other) as? Long
                 if (t != null) {
                     val before = typingSeen.put(other, t)
@@ -227,7 +240,7 @@ object Repo {
             if (doc == null || !doc.exists()) return@addSnapshotListener
             names[uid] = Person(uid, doc.getString("name").orEmpty(), doc.getString("handle").orEmpty(),
                 doc.getString("key").orEmpty(), false, doc.getString("bio").orEmpty(),
-                doc.getTimestamp("seen")?.toDate()?.time ?: 0L, emptyList(), doc.getString("avatar").orEmpty())
+                doc.getTimestamp("seen")?.toDate()?.time ?: 0L, emptyList(), doc.getString("avatar").orEmpty(), hid = doc.getBoolean("hideSeen") == true)
         }
     }
 
@@ -280,7 +293,7 @@ object Repo {
                 doc.getString("handle").orEmpty(), key, !self && first != null && first != key,
                 doc.getString("bio").orEmpty(), doc.getTimestamp("seen")?.toDate()?.time ?: 0L,
                 (doc.get("blocked") as? List<*>).orEmpty().filterIsInstance<String>(),
-                doc.getString("avatar").orEmpty())
+                doc.getString("avatar").orEmpty(), hid = doc.getBoolean("hideSeen") == true)
             decrypt(other)
         }
         val list = db.collection("chats").document(chat).collection("messages").orderBy("time").limitToLast(100)
@@ -300,6 +313,80 @@ object Repo {
     }
 
     private fun decrypt(other: String) {
+        decryptRaw(other)
+        if (isGroup(other)) groupSeen(other)
+    }
+
+    private fun groupSeen(gid: String) {
+        if (!greadLoaded) return
+        val last = messages[gid].orEmpty().lastOrNull()?.time ?: return
+        val cur = gread[gid]
+        if (cur == null || (viewing == gid && last > cur)) setGread(gid, last)
+    }
+
+    private fun setGread(gid: String, t: Long) {
+        val uid = me?.uid ?: return
+        gread[gid] = t
+        db.collection("users").document(uid).update("gread.$gid", t)
+    }
+
+    fun groupUnread(gid: String): Int {
+        val g = gread[gid] ?: return 0
+        return messages[gid].orEmpty().count { !it.mine && it.time > g }
+    }
+
+    fun mentions(text: String): Boolean {
+        val h = me?.handle.orEmpty()
+        if (h.isEmpty()) return false
+        return Regex("(^|[^A-Za-z0-9_])@" + Regex.escape(h) + "(?![A-Za-z0-9_])", RegexOption.IGNORE_CASE).containsMatchIn(text)
+    }
+
+    fun groupMentions(gid: String): Int {
+        val g = gread[gid] ?: return 0
+        return messages[gid].orEmpty().count { !it.mine && it.time > g && mentions(it.text) }
+    }
+
+    fun pinMessage(other: String, m: Message?) {
+        val value: Any = if (m == null) FieldValue.delete() else mapOf("id" to m.id, "text" to previewText(m).take(100))
+        if (isGroup(other)) db.collection("groups").document(other).update("pin", value)
+            .addOnFailureListener { info = "Закреплять в группе могут только админы" }
+        else {
+            val chat = chatId(other)
+            db.collection("chats").document(chat).set(mapOf("members" to chat.split("_"), "pin" to value), SetOptions.merge())
+                .addOnFailureListener { fail(it) }
+        }
+    }
+
+    fun makeInvite(gid: String, done: (String) -> Unit) {
+        val existing = invites[gid]
+        if (existing != null) { done("sc-join:$gid:$existing"); return }
+        val code = java.util.UUID.randomUUID().toString().replace("-", "").take(12)
+        db.collection("groups").document(gid).update("inv", code)
+            .addOnSuccessListener { done("sc-join:$gid:$code") }
+            .addOnFailureListener { info = "Ссылку создают админы группы" }
+    }
+
+    fun resetInvite(gid: String, done: (String) -> Unit) { invites.remove(gid); db.collection("groups").document(gid).update("inv", FieldValue.delete()).addOnCompleteListener { makeInvite(gid, done) } }
+
+    fun joinByCode(text: String, done: (String) -> Unit) {
+        val uid = me?.uid ?: return
+        val m = Regex("sc-join:([A-Za-z0-9]{10,40}):([A-Za-z0-9]{8,40})").find(text)
+        if (m == null) { info = "Это не ссылка-приглашение"; return }
+        val gid = m.groupValues[1]
+        db.collection("groups").document(gid).update(mapOf("members" to FieldValue.arrayUnion(uid), "jc" to m.groupValues[2]))
+            .addOnSuccessListener { info = ""; done(gid) }
+            .addOnFailureListener { info = "Ссылка недействительна или устарела" }
+    }
+
+    fun setHideSeen(on: Boolean) {
+        val uid = me?.uid ?: return
+        hideSeen = on
+        val u = db.collection("users").document(uid)
+        if (on) u.update("hideSeen", true, "seen", FieldValue.delete())
+        else u.update("hideSeen", false).addOnSuccessListener { ping() }
+    }
+
+    private fun decryptRaw(other: String) {
         // The key is only needed for messages sent before cloud chats.
         val group = isGroup(other)
         val key = if (group) null else key(other)
@@ -337,7 +424,7 @@ object Repo {
 
     fun view(other: String?) {
         viewing = other
-        if (other != null) mark(other)
+        if (other != null) { mark(other); if (isGroup(other)) groupSeen(other) }
     }
 
     private fun post(other: String, fields: Map<String, Any>) {
@@ -399,6 +486,7 @@ object Repo {
 
     fun ping() {
         val uid = me?.uid ?: return
+        if (hideSeen) return
         db.collection("users").document(uid).update("seen", FieldValue.serverTimestamp())
     }
 
