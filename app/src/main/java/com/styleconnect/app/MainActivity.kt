@@ -115,6 +115,8 @@ private fun sha(s: String) = java.security.MessageDigest.getInstance("SHA-256").
 private val Reactions = listOf("👍", "👎", "❤️", "🔥", "🎉", "😂", "😮", "😢", "😡", "🙏", "👏", "🤔")
 
 private fun preview(m: Message) = when {
+    m.opts.isNotEmpty() -> "Опрос: " + m.text
+    m.circle -> "Видеокружок"
     m.voice -> "Голосовое сообщение"
     m.url.isEmpty() -> m.text
     m.image -> "Фото" + if (m.text.isNotEmpty()) ": " + m.text else ""
@@ -394,6 +396,53 @@ class MainActivity : ComponentActivity() {
         Cloud.upload(this, Uri.fromFile(file), "voice.m4a", "audio/mp4") { res, err ->
             if (res == null) Repo.info = err ?: "Не удалось отправить"
             else { Repo.info = ""; Repo.sendVoice(other, res.url, seconds) }
+        }
+    }
+
+    @Composable
+    private fun PollView(m: Message) {
+        val colors = MaterialTheme.colorScheme
+        val chat = open ?: return
+        val total = m.votes.size
+        val mine = Repo.me?.uid?.let { m.votes[it] } ?: -1
+        Column(Modifier.widthIn(min = 220.dp).padding(vertical = 2.dp)) {
+            Text(m.text, fontWeight = FontWeight.SemiBold, fontSize = 16.sp)
+            Text(if (total == 0) "Опрос" else "Проголосовало: $total", fontSize = 12.sp, color = colors.onSurfaceVariant)
+            Spacer(Modifier.height(6.dp))
+            m.opts.forEachIndexed { i, o ->
+                val n = m.votes.values.count { it == i }
+                val frac = if (total == 0) 0f else n / total.toFloat()
+                Box(Modifier.fillMaxWidth().padding(vertical = 3.dp).clip(RoundedCornerShape(10.dp))
+                    .background(colors.primary.copy(alpha = 0.10f))
+                    .drawBehind { drawRect(colors.primary.copy(alpha = 0.28f), size = androidx.compose.ui.geometry.Size(size.width * frac, size.height)) }
+                    .clickable { Repo.vote(chat, m.id, i) }) {
+                    Row(Modifier.padding(horizontal = 10.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                        if (mine == i) { Ico("check", 18.dp, colors.primary); Spacer(Modifier.width(6.dp)) }
+                        Text(o, Modifier.weight(1f))
+                        if (total > 0) Text((frac * 100).toInt().toString() + "%", fontSize = 13.sp, color = colors.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun CircleVideo(url: String) {
+        var playing by remember(url) { mutableStateOf(false) }
+        val ref = remember(url) { arrayOfNulls<android.widget.VideoView>(1) }
+        Box(Modifier.size(200.dp).clip(CircleShape).background(Color.Black).clickable {
+            val v = ref[0]
+            if (v != null) { if (v.isPlaying) { v.pause(); playing = false } else { v.start(); playing = true } }
+        }, Alignment.Center) {
+            androidx.compose.ui.viewinterop.AndroidView(factory = { ctx ->
+                android.widget.VideoView(ctx).apply {
+                    setVideoURI(Uri.parse(url))
+                    setOnPreparedListener { seekTo(100) }
+                    setOnCompletionListener { playing = false; seekTo(100) }
+                    ref[0] = this
+                }
+            }, modifier = Modifier.fillMaxSize())
+            if (!playing) Box(Modifier.size(48.dp).background(Color(0x66000000), CircleShape), Alignment.Center) { Ico("play", 24.dp, Color.White) }
         }
     }
 
@@ -1289,6 +1338,23 @@ class MainActivity : ComponentActivity() {
         var menuOpen by remember(other) { mutableStateOf(false) }
         var forwarding by remember(other) { mutableStateOf<Message?>(null) }
         var confirmClear by remember(other) { mutableStateOf(false) }
+        var pollDialog by remember { mutableStateOf(false) }
+        val circleCam = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+            val u = r.data?.data
+            if (r.resultCode == RESULT_OK && u != null) {
+                var secs = 0
+                try {
+                    val mr = android.media.MediaMetadataRetriever(); mr.setDataSource(this@MainActivity, u)
+                    secs = ((mr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) / 1000).toInt()
+                    mr.release()
+                } catch (_: Exception) { }
+                Repo.info = "Отправляю кружок…"
+                Cloud.upload(this@MainActivity, u, "circle.mp4", "video/mp4") { res, err ->
+                    if (res == null) Repo.info = err ?: "Не удалось отправить"
+                    else { Repo.info = ""; Repo.sendCircle(other, res.url, secs) }
+                }
+            }
+        }
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             if (uri != null) {
                 if (!Cloud.ready) Repo.info = "Загрузка файлов пока не настроена"
@@ -1313,6 +1379,24 @@ class MainActivity : ComponentActivity() {
         val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
         val colors = MaterialTheme.colorScheme
         val wallpaper = Walls[wall.coerceIn(0, Walls.lastIndex)].let { if (themeMode == 2 || (themeMode == 0 && isSystemInDarkTheme())) it.third else it.second }
+        if (pollDialog) {
+            var pq by remember { mutableStateOf("") }
+            val po = remember { mutableStateListOf("", "", "", "") }
+            AlertDialog(
+                onDismissRequest = { pollDialog = false },
+                title = { Text("Новый опрос") },
+                text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                    Field(pq, { pq = it.take(200) }, "Вопрос")
+                    Spacer(Modifier.height(6.dp))
+                    po.forEachIndexed { i, v -> Field(v, { po[i] = it.take(80) }, "Вариант " + (i + 1)); Spacer(Modifier.height(4.dp)) }
+                    if (po.size < 8) TextButton(onClick = { po.add("") }) { Text("+ Добавить вариант") }
+                } },
+                confirmButton = { TextButton(enabled = pq.isNotBlank() && po.count { it.isNotBlank() } >= 2, onClick = {
+                    Repo.sendPoll(other, pq.trim(), po.map { it.trim() }.filter { it.isNotEmpty() }); pollDialog = false
+                }) { Text("Отправить") } },
+                dismissButton = { TextButton(onClick = { pollDialog = false }) { Text("Отмена") } }
+            )
+        }
         BackHandler { open = null }
         val darkWall = themeMode == 2 || (themeMode == 0 && isSystemInDarkTheme())
         Column(Modifier.fillMaxSize().background(wallpaper).drawBehind { if (pattern) drawChatPattern(darkWall) }.imePadding()) {
@@ -1345,6 +1429,8 @@ class MainActivity : ComponentActivity() {
                 Box {
                     TextButton(onClick = { menuOpen = true }) { Text("⋮", fontSize = 22.sp) }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        DropdownMenuItem(text = { Text("Создать опрос") }, leadingIcon = { Ico("star", 20.dp) },
+                            onClick = { menuOpen = false; pollDialog = true })
                         DropdownMenuItem(text = { Text("Поиск по сообщениям") }, leadingIcon = { Ico("search", 20.dp) },
                             onClick = { menuOpen = false; searching = true })
                         DropdownMenuItem(text = { Text(if (mutedHere) "Включить звук" else "Отключить звук") },
@@ -1471,6 +1557,11 @@ class MainActivity : ComponentActivity() {
                     val ready = person != null && draft.isNotBlank() && !iBlocked && !blockedMe
                     val canRecord = person != null && draft.isBlank() && editing == null && !iBlocked && !blockedMe
                     val active = ready || canRecord || recording
+                    if (canRecord) TextButton(onClick = {
+                        circleCam.launch(Intent(android.provider.MediaStore.ACTION_VIDEO_CAPTURE)
+                            .putExtra(android.provider.MediaStore.EXTRA_DURATION_LIMIT, 30)
+                            .putExtra(android.provider.MediaStore.EXTRA_VIDEO_QUALITY, 0))
+                    }) { Ico("camera", 24.dp, colors.onSurfaceVariant) }
                     val cancelPx = with(androidx.compose.ui.platform.LocalDensity.current) { 110.dp.toPx() }
                     Box(Modifier.graphicsLayer { val k = if (recording) 1.4f else 1f; scaleX = k; scaleY = k }
                         .size(52.dp).clip(CircleShape)
@@ -1714,7 +1805,7 @@ class MainActivity : ComponentActivity() {
                     Text(m.replyName, color = colors.primary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     Text(m.replyText, color = textColor.copy(alpha = 0.8f), fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                if (m.voice) Row(Modifier.clickable { togglePlay(m.url) }.padding(vertical = 4.dp),
+                if (m.opts.isNotEmpty()) PollView(m) else if (m.circle) CircleVideo(m.url) else if (m.voice) Row(Modifier.clickable { togglePlay(m.url) }.padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(40.dp).background(colors.primary, CircleShape), Alignment.Center) {
                         Ico(if (playingUrl == m.url) "pause" else "play", 20.dp, colors.onPrimary)
@@ -1753,7 +1844,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 if (big) Text(m.text, fontSize = 64.sp)
-                else if (m.text.isNotEmpty()) Text(mentionText(m.text, colors.primary), color = textColor, fontSize = 16.sp)
+                else if (m.text.isNotEmpty() && m.opts.isEmpty()) Text(mentionText(m.text, colors.primary), color = textColor, fontSize = 16.sp)
                 if (m.reactMap.isNotEmpty()) Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     m.reactMap.forEach { (e, n) ->
                         val mineR = m.myReact == e

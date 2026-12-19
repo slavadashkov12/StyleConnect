@@ -32,7 +32,8 @@ data class Message(val id: String, val text: String, val mine: Boolean, val time
     val url: String = "", val image: Boolean = false, val fname: String = "",
     val from: String = "", val voice: Boolean = false, val dur: Int = 0,
     val replyName: String = "", val replyText: String = "", val fwd: String = "",
-    val reactMap: Map<String, Int> = emptyMap(), val myReact: String = "")
+    val reactMap: Map<String, Int> = emptyMap(), val myReact: String = "", val circle: Boolean = false,
+    val opts: List<String> = emptyList(), val votes: Map<String, Int> = emptyMap())
 
 /** All Firebase work. Callbacks arrive on the main thread. */
 object Repo {
@@ -430,7 +431,9 @@ object Repo {
                 d.getString("url").orEmpty(), d.getString("kind") == "image", d.getString("fname").orEmpty(),
                 from, d.getString("kind") == "voice", (d.getLong("dur") ?: 0L).toInt(),
                 reply?.get("name") as? String ?: "", reply?.get("text") as? String ?: "", d.getString("fwd").orEmpty(),
-                counts, myReact)
+                counts, myReact, d.getString("kind") == "circle",
+                (d.get("opts") as? List<*>)?.filterIsInstance<String>().orEmpty(),
+                (d.get("votes") as? Map<*, *>)?.entries?.mapNotNull { e -> (e.key as? String)?.let { it to ((e.value as? Number)?.toInt() ?: -1) } }?.toMap().orEmpty())
         }
     }
 
@@ -476,6 +479,8 @@ object Repo {
     }
 
     fun previewText(m: Message): String = when {
+        m.circle -> "⭕ Видеокружок"
+        m.opts.isNotEmpty() -> "📊 " + m.text
         m.voice -> "🎤 Голосовое сообщение"
         m.image -> "🖼 Фото"
         m.url.isNotEmpty() -> "📎 " + m.fname
@@ -495,12 +500,28 @@ object Repo {
             fields["fname"] = if (m.voice) "voice" else m.fname
             fields["kind"] = if (m.voice) "voice" else if (m.image) "image" else "file"
             if (m.voice) fields["dur"] = m.dur
+            if (m.circle) { fields["kind"] = "circle"; fields["fname"] = "circle"; fields["dur"] = m.dur }
         }
         post(to, fields)
     }
 
     fun sendFile(other: String, url: String, name: String, image: Boolean, caption: String) {
         post(other, mapOf("text" to caption, "url" to url, "fname" to name, "kind" to (if (image) "image" else "file")))
+    }
+
+    fun sendPoll(other: String, question: String, options: List<String>) {
+        post(other, mapOf("text" to question, "kind" to "poll", "opts" to options))
+    }
+
+    fun vote(other: String, id: String, idx: Int) {
+        val uid = me?.uid ?: return
+        val old = (raw[other]?.firstOrNull { it.id == id }?.get("votes") as? Map<*, *>)?.get(uid)
+        val value: Any = if (old is Number && old.toInt() == idx) FieldValue.delete() else idx
+        doc(other, id).update("votes.$uid", value).addOnFailureListener { fail(it) }
+    }
+
+    fun sendCircle(other: String, url: String, seconds: Int) {
+        post(other, mapOf("text" to "", "url" to url, "fname" to "circle", "kind" to "circle", "dur" to seconds))
     }
 
     fun sendVoice(other: String, url: String, seconds: Int) {

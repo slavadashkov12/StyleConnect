@@ -316,6 +316,8 @@ const isTyping = (c) => !c.group && c.other !== me.uid && Date.now() - (c.typing
 function preview(m) {
   if (!m) return "";
   if (m.kind === "image") return "Фото" + (m.text ? " · " + m.text : "");
+  if (m.kind === "poll") return "Опрос: " + (m.text || "");
+  if (m.kind === "circle") return "Видеокружок";
   if (m.kind === "voice") return "Голосовое сообщение";
   if (m.kind === "file") return "Файл: " + (m.fname || "");
   return m.text || "";
@@ -666,6 +668,71 @@ function joinGroup() {
 function linkify(t) {
   return t.split(/(https?:\/\/[^\s]+|@[A-Za-z0-9_]{3,20})/g).map((p, i) => i % 2 ? (p[0] === "@" ? h("span", { class: "men" }, p) : h("a", { href: p, target: "_blank", rel: "noopener" }, p)) : p);
 }
+function circleEl(m) {
+  const v = h("video", { class: "circ", src: m.url, preload: "metadata", playsinline: "" });
+  v.onloadedmetadata = () => { try { v.currentTime = 0.1; } catch (_) {} };
+  v.onclick = () => (v.paused ? v.play() : v.pause());
+  return v;
+}
+$("cam").onclick = async () => {
+  if (!current) return;
+  let stream;
+  try { stream = await navigator.mediaDevices.getUserMedia({ video: { width: 480, height: 480, facingMode: "user" }, audio: true }); }
+  catch (e) { return note("Нет доступа к камере или микрофону"); }
+  const v = h("video", { class: "circ", autoplay: "", playsinline: "", style: "margin:0 auto" }); v.muted = true; v.srcObject = stream;
+  const tm = h("div", { class: "mut", style: "text-align:center;margin-top:8px" }, "Нажмите «Записать» (до 30 секунд)");
+  let mr = null, parts = [], t0 = 0, cancel = false;
+  const stopAll = () => { clearInterval(watch); stream.getTracks().forEach((x) => x.stop()); };
+  const watch = setInterval(() => {
+    if (!v.isConnected) { cancel = true; if (mr && mr.state !== "inactive") mr.stop(); stopAll(); return; }
+    if (mr && mr.state === "recording") {
+      const s = Math.floor((Date.now() - t0) / 1000); tm.textContent = "● " + Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
+      if (s >= 30) mr.stop();
+    }
+  }, 250);
+  modal("Видеокружок", h("div", {}, v, tm), [
+    ["Отмена", () => { cancel = true; if (mr && mr.state !== "inactive") mr.stop(); stopAll(); closeModal(); }],
+    ["Записать", () => {
+      const b = modalEl.querySelectorAll(".btns button")[1];
+      if (!mr) {
+        mr = new MediaRecorder(stream, { videoBitsPerSecond: 700000 });
+        mr.ondataavailable = (e) => e.data.size && parts.push(e.data);
+        mr.onstop = async () => {
+          const dur = Math.round((Date.now() - t0) / 1000); stopAll(); closeModal();
+          if (cancel || dur < 1) return;
+          const blob = new Blob(parts, { type: mr.mimeType || "video/webm" });
+          note("Отправляю кружок…", 60000);
+          try { const url = await uploadFile(blob, "circle.webm"); await post({ text: "", url, fname: "circle", kind: "circle", dur }); note(""); }
+          catch (e) { note("Не удалось отправить: " + (e.message || e.code), 8000); }
+        };
+        mr.start(); t0 = Date.now(); b.textContent = "Отправить";
+      } else if (mr.state === "recording") mr.stop();
+    }, true],
+  ]);
+};
+function pollEl(d, m) {
+  const votes = m.votes || {}, total = Object.keys(votes).length, mine = votes[me.uid];
+  const box = h("div", { class: "poll" }, h("b", {}, m.text || ""), h("small", { class: "mut" }, total ? "Проголосовало: " + total : "Опрос"));
+  m.opts.forEach((o, i) => {
+    const n = Object.values(votes).filter((x) => x === i).length, pc = total ? Math.round(n * 100 / total) : 0;
+    box.append(h("button", { class: "opt" + (mine === i ? " on" : ""), onclick: (e) => {
+      e.stopPropagation();
+      updateDoc(d.ref, { [`votes.${me.uid}`]: mine === i ? deleteField() : i }).catch((x) => note("Не удалось: " + x.code));
+    } }, h("span", { class: "fill", style: `width:${pc}%` }), h("span", { class: "lbl" }, (mine === i ? "✓ " : "") + o), total ? h("span", { class: "pc" }, pc + "%") : null));
+  });
+  return box;
+}
+function pollDialog() {
+  const q = h("input", { class: "f", maxlength: "200", placeholder: "Вопрос" });
+  const opts = [0, 1, 2, 3].map((i) => h("input", { class: "f", maxlength: "80", placeholder: "Вариант " + (i + 1) }));
+  const err = h("div", { class: "mut" });
+  modal("Новый опрос", h("div", { class: "col" }, q, ...opts, err), [["Отмена", closeModal], ["Отправить", async () => {
+    const list = opts.map((x) => x.value.trim()).filter(Boolean);
+    if (!q.value.trim()) return (err.textContent = "Введите вопрос");
+    if (list.length < 2) return (err.textContent = "Нужно минимум два варианта");
+    closeModal(); await post({ text: q.value.trim(), kind: "poll", opts: list }).catch((e) => note("Не удалось: " + e.code));
+  }, true]]);
+}
 let vAudio = null, vBtn = null;
 function voiceEl(m) {
   const seed = [...(m.url || "x")].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7);
@@ -711,10 +778,12 @@ function renderMsgs() {
     if (m.reply && m.reply.text) el.append(h("div", { class: "quote" }, h("b", {}, m.reply.name || ""), h("div", {}, m.reply.text)));
     if (m.url) {
       if (m.kind === "image") el.append(h("img", { src: small(m.url, 700), onclick: () => zoom(m.url) }));
+      else if (m.kind === "circle") el.append(circleEl(m));
       else if (m.kind === "voice") el.append(voiceEl(m));
       else el.append(h("a", { class: "file", href: m.url, target: "_blank", rel: "noopener" }, [ico("file", 16), " " + (m.fname || "Файл")]));
     }
-    if (m.text) el.append(h("div", {}, linkify(m.text)));
+    if (m.kind === "poll" && Array.isArray(m.opts)) el.append(pollEl(d, m));
+    else if (m.text) el.append(h("div", {}, linkify(m.text)));
     const rx = Object.values(m.reactions || {});
     if (rx.length) {
       const counts = {}; rx.forEach((e) => (counts[e] = (counts[e] || 0) + 1));
@@ -808,6 +877,7 @@ $("hmenu").onclick = (e) => {
   e.stopPropagation(); const c = cur(); if (!c) return;
   const r = e.currentTarget.getBoundingClientRect();
   menuAt({ clientX: r.right - 210, clientY: r.bottom + 4 }, [
+    ["{star}Создать опрос", () => pollDialog()],
     ["{search}Поиск по сообщениям", () => { $("sbar").classList.remove("hidden"); $("sq").focus(); }],
     [isMuted(c) ? "{bell}Включить звук" : "{bellOff}Отключить звук", () =>
       updateDoc(doc(db, "users", me.uid), { muted: isMuted(c) ? arrayRemove(keyOf(c)) : arrayUnion(keyOf(c)) }).catch((x) => note("Не удалось: " + x.code))],
