@@ -31,11 +31,20 @@ let stops = [], userStops = new Map(), offMsgs = null, curDocs = [], pinger = nu
 let pins = new Set(JSON.parse(localStorage.getItem("pins") || "[]"));
 let editing = null, pendingOpen = null, lastTyping = 0, rec = null, notified = new Set();
 
+const ACCENTS = ["#0a6cff", "#1fa35c", "#7c4dff", "#f57c00", "#e91e63"], ACCENT_NAMES = ["Синий", "Зелёный", "Фиолетовый", "Оранжевый", "Розовый"];
+const WALLS_L = [null, "#dcebfa", "#d8f0e6", "#f2e8d8", "#e6e0f5", "#ffffff"], WALLS_D = [null, "#0b1a2b", "#0f2420", "#241e14", "#1b1830", "#000000"];
+const lsGet = (k, d) => { try { return localStorage.getItem(k) ?? d; } catch (e) { return d; } };
+const isDarkNow = () => { const t = lsGet("sc.theme", "auto"); return t === "dark" || (t === "auto" && matchMedia("(prefers-color-scheme: dark)").matches); };
 const applyUi = () => {
   try {
-    const th = localStorage.getItem("sc.theme") || "auto";
-    if (th === "auto") document.documentElement.removeAttribute("data-theme"); else document.documentElement.dataset.theme = th;
-    document.body.style.zoom = localStorage.getItem("sc.scale") || "1";
+    const th = lsGet("sc.theme", "auto"), root = document.documentElement;
+    if (th === "auto") root.removeAttribute("data-theme"); else root.dataset.theme = th;
+    document.body.style.zoom = lsGet("sc.scale", "1");
+    const a = Number(lsGet("sc.accent", "0")), w = Number(lsGet("sc.wall", "0"));
+    if (a > 0) { root.style.setProperty("--accent", ACCENTS[a]); root.style.setProperty("--mine", "color-mix(in srgb, " + ACCENTS[a] + " 24%, var(--bg))"); }
+    else { root.style.removeProperty("--accent"); root.style.removeProperty("--mine"); }
+    const wc = (isDarkNow() ? WALLS_D : WALLS_L)[w];
+    if (wc) root.style.setProperty("--wall", wc); else root.style.removeProperty("--wall");
   } catch (e) {}
 };
 applyUi();
@@ -338,7 +347,7 @@ function openWith(uid) {
 
 /* ---------- меню ---------- */
 let menuEl = null;
-function closeMenu() { menuEl && menuEl.remove(); menuEl = null; }
+function closeMenu() { menuEl && menuEl.remove(); menuEl = null; document.querySelectorAll(".m.sel").forEach((x) => x.classList.remove("sel")); }
 function menuAt(e, items, extra) {
   closeMenu();
   menuEl = h("div", { class: "menu" }, extra || null,
@@ -406,7 +415,21 @@ function settingsDialog(page = "privacy") {
       const rng = h("input", { type: "range", min: "0.85", max: "1.3", step: "0.05", value: String(sc) });
       const lab = h("small", { class: "mut" }, "Размер: " + Math.round(sc * 100) + "%");
       rng.oninput = () => { localStorage.setItem("sc.scale", rng.value); applyUi(); lab.textContent = "Размер: " + Math.round(rng.value * 100) + "%"; };
-      return [h("div", { class: "sec" }, "Тема"), sel, h("div", { class: "sec" }, "Размер интерфейса"), rng, lab];
+      const dot = (bg, on, click) => h("span", { style: `width:34px;height:34px;border-radius:50%;background:${bg};cursor:pointer;display:inline-block;border:3px solid ${on ? "var(--text)" : "transparent"}`, onclick: click });
+      const accRow = h("div", { class: "row", style: "gap:10px" }), wallRow = h("div", { class: "row", style: "gap:10px" });
+      const fill = () => {
+        accRow.innerHTML = ""; wallRow.innerHTML = "";
+        const a = Number(lsGet("sc.accent", "0")), w = Number(lsGet("sc.wall", "0"));
+        ACCENTS.forEach((c, n) => accRow.append(dot(c, a === n, () => { localStorage.setItem("sc.accent", n); applyUi(); fill(); })));
+        (isDarkNow() ? WALLS_D : WALLS_L).forEach((c, n) => wallRow.append(dot(c || "var(--wall)", w === n, () => { localStorage.setItem("sc.wall", n); applyUi(); fill(); })));
+      };
+      fill();
+      sel.onchange = () => { localStorage.setItem("sc.theme", sel.value); applyUi(); fill(); };
+      const en = h("input", { type: "checkbox" }); en.checked = lsGet("sc.enter", "1") === "1";
+      en.onchange = () => localStorage.setItem("sc.enter", en.checked ? "1" : "0");
+      return [h("div", { class: "sec" }, "Тема"), sel, h("div", { class: "sec" }, "Цвет интерфейса"), accRow, h("div", { class: "sec" }, "Фон чата"), wallRow,
+        h("div", { class: "sec" }, "Размер интерфейса"), rng, lab,
+        h("div", { class: "sec" }, "Отправка"), h("label", { class: "sw" }, en, h("div", {}, "Enter отправляет сообщение", h("small", {}, "Выключено: отправка по Ctrl+Enter, Enter переносит строку")))];
     }],
     about: ["О приложении", () => [
       h("div", { style: "text-align:center" }, h("img", { src: "logo.png", style: "width:80px;border-radius:18px" }), h("h3", { style: "margin:6px 0" }, "StyleConnect"),
@@ -626,6 +649,10 @@ function renderMsgs() {
     el.append(h("div", { class: "tm" }, (m.edited ? "изменено " : "") + hhmm(t) + " ", mine && !c.group && c.other !== me.uid ? tick(m) : null));
     el.append(h("span", { class: "dots", onclick: (e) => { e.stopPropagation(); msgMenu(e, d); } }, "⋯"));
     el.oncontextmenu = (e) => { e.preventDefault(); msgMenu(e, d); };
+    el.onclick = (e) => {
+      if (e.target.closest("a,img,audio,.chip,.dots,button,input") || String(getSelection()).length) return;
+      msgMenu(e, d);
+    };
     box.append(el);
   });
   if (anchor) { box.scrollTop = box.scrollHeight - anchor.h + anchor.t; anchor = null; }
@@ -634,6 +661,7 @@ function renderMsgs() {
 
 function msgMenu(e, d) {
   const m = d.data(), c = cur(), mine = m.from === me.uid;
+
   const row = h("div", { class: "rxrow" }, REACTIONS.map((r) => h("span", { onclick: () => { closeMenu(); react(d, r); } }, r)));
   const items = [];
   items.push(["{reply}Ответить", () => startReply(d)]);
@@ -644,6 +672,7 @@ function msgMenu(e, d) {
   items.push(["{eyeOff}Удалить у меня", () => updateDoc(d.ref, { hidden: arrayUnion(me.uid) }).catch((x) => note("Не удалось: " + x.code))]);
   if (mine || (c.group && c.admins?.includes(me.uid))) items.push(["{trash}Удалить у всех", () => confirm("Удалить сообщение?") && deleteDoc(d.ref).catch((x) => note("Не удалось: " + x.code)), true]);
   menuAt(e, items, row);
+  $("msgs").querySelector(`[data-id="${d.id}"]`)?.classList.add("sel");
 }
 function react(d, emoji) {
   const old = d.data().reactions?.[me.uid];
@@ -737,10 +766,31 @@ async function sendText() {
   const f = { text: t };
   if (replying) f.reply = { name: authorName(replying.data(), cur()), text: preview(replying.data()).slice(0, 100) };
   cancelReply();
-  try { await post(f); } catch (e) { note("Не отправлено: " + e.code, 8000); }
+  try { await post(f); const b = $("msgs"); setTimeout(() => b.scrollTo({ top: b.scrollHeight, behavior: "smooth" }), 60); } catch (e) { note("Не отправлено: " + e.code, 8000); }
 }
+let wheelAcc = 0, wheelT = 0;
+$("msgs").addEventListener("wheel", (e) => {
+  if (Math.abs(e.deltaX) <= Math.abs(e.deltaY)) return;
+  const el = e.target.closest?.(".m"); if (!el) return;
+  const now = Date.now(); if (now - wheelT > 400) wheelAcc = 0; wheelT = now; wheelAcc += e.deltaX;
+  el.style.transform = `translateX(${Math.max(-60, Math.min(60, -wheelAcc / 3))}px)`;
+  clearTimeout(el._t); el._t = setTimeout(() => (el.style.transform = ""), 250);
+  if (Math.abs(wheelAcc) > 160) { wheelAcc = 0; el.style.transform = ""; const d = curDocs.find((x) => x.id === el.dataset.id); if (d) startReply(d); }
+}, { passive: true });
+$("msgs").addEventListener("pointerdown", (e) => {
+  if (e.pointerType === "mouse") return;
+  const el = e.target.closest?.(".m"); if (!el) return;
+  const x0 = e.clientX, y0 = e.clientY; let dx = 0;
+  const mv = (ev) => { dx = ev.clientX - x0; if (Math.abs(ev.clientY - y0) > Math.abs(dx)) return; el.style.transform = `translateX(${Math.max(-70, Math.min(0, dx))}px)`; };
+  const up = () => {
+    removeEventListener("pointermove", mv); removeEventListener("pointerup", up); removeEventListener("pointercancel", up);
+    el.style.transform = "";
+    if (dx < -60) { const d = curDocs.find((x) => x.id === el.dataset.id); if (d) startReply(d); }
+  };
+  addEventListener("pointermove", mv); addEventListener("pointerup", up); addEventListener("pointercancel", up);
+});
 $("send").onclick = sendText;
-$("text").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendText(); } else if (e.key === "Escape" && editing) cancelEdit(); };
+$("text").onkeydown = (e) => { if (e.key === "Enter" && (lsGet("sc.enter", "1") === "1" ? !e.shiftKey : e.ctrlKey)) { e.preventDefault(); sendText(); } else if (e.key === "Escape" && editing) cancelEdit(); };
 const grow = () => { const t = $("text"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 140) + "px"; };
 $("text").oninput = () => {
   grow(); const c = cur();

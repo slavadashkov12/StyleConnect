@@ -2,6 +2,9 @@ package com.styleconnect.app
 
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.compose.foundation.border
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.animation.core.animateFloat
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -93,6 +96,15 @@ private val Emojis = ("😀 😁 😂 🤣 😊 😍 😘 😎 🤔 😐 🙄 �
 private val Stickers = ("😂 😍 🥰 😘 😎 🤩 😭 😡 🥳 😱 🤯 😴 🤔 🙄 😇 🤗 👍 👎 👏 🙏 💪 🤝 🙌 👀 " +
     "❤️ 💔 🔥 ✨ 🎉 🎁 🍕 🍻 ☕ 🎂 🌹 🐶 🐱 🦄 🚀 💯").split(" ")
 private fun isBigEmoji(t: String) = t.isNotEmpty() && t.length <= 12 && t.all { it.code > 127 && !it.isLetterOrDigit() }
+private val Accents = listOf(
+    Triple("Синий", Color(0xFF0A6CFF), Color(0xFF3D9BFF)), Triple("Зелёный", Color(0xFF1FA35C), Color(0xFF45C07D)),
+    Triple("Фиолетовый", Color(0xFF7C4DFF), Color(0xFFA07BFF)), Triple("Оранжевый", Color(0xFFF57C00), Color(0xFFFFA040)),
+    Triple("Розовый", Color(0xFFE91E63), Color(0xFFFF5C8D)))
+private val Walls = listOf(
+    Triple("Стандартный", Color(0xFFD6E4C9), Color(0xFF0E1621)), Triple("Небо", Color(0xFFDCEBFA), Color(0xFF0B1A2B)),
+    Triple("Мята", Color(0xFFD8F0E6), Color(0xFF0F2420)), Triple("Песок", Color(0xFFF2E8D8), Color(0xFF241E14)),
+    Triple("Сирень", Color(0xFFE6E0F5), Color(0xFF1B1830)), Triple("Чистый", Color(0xFFFFFFFF), Color(0xFF000000)))
+private fun sha(s: String) = java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }
 private val Reactions = listOf("👍", "👎", "❤️", "🔥", "🎉", "😂", "😮", "😢", "😡", "🙏", "👏", "🤔")
 
 private fun preview(m: Message) = when {
@@ -121,6 +133,10 @@ class MainActivity : ComponentActivity() {
     private var profile by mutableStateOf<String?>(null)
     private var tab by mutableStateOf(0)
     private var themeMode by mutableStateOf(0)
+    private var accent by mutableStateOf(0)
+    private var wall by mutableStateOf(0)
+    private var locked by mutableStateOf(false)
+    private var leftAt = 0L
     private var textScale by mutableStateOf(1f)
     private class Contact(val name: String, val phones: List<String>, val emails: List<String>)
     private var contacts by mutableStateOf<List<Contact>?>(null)
@@ -157,13 +173,21 @@ class MainActivity : ComponentActivity() {
         val ui = getSharedPreferences("ui", MODE_PRIVATE)
         themeMode = ui.getInt("theme", 0)
         textScale = ui.getFloat("scale", 1f)
+        accent = ui.getInt("accent", 0)
+        wall = ui.getInt("wall", 0)
+        locked = ui.getString("pin", "").orEmpty().isNotEmpty()
         setContent {
             val dark = themeMode == 2 || (themeMode == 0 && isSystemInDarkTheme())
             val dens = androidx.compose.ui.platform.LocalDensity.current
             androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
                 androidx.compose.ui.unit.Density(dens.density, dens.fontScale * textScale)) {
-            MaterialTheme(colorScheme = if (dark) Dark else Light) {
+            MaterialTheme(colorScheme = (if (dark) Dark else Light).let { base ->
+                val a = Accents[accent.coerceIn(0, Accents.lastIndex)]
+                val p = if (dark) a.third else a.second
+                if (accent == 0) base else base.copy(primary = p, primaryContainer = p.copy(alpha = 0.22f).compositeOver(base.background))
+            }) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    if (locked) { PinScreen(); return@Surface }
                     val chat = open
                     LaunchedEffect(chat, Repo.step) { if (chat != null && Repo.step == Step.READY) Repo.watch(chat) }
                     LaunchedEffect(inForeground, Repo.step) {
@@ -386,8 +410,11 @@ class MainActivity : ComponentActivity() {
         super.onDestroy()
     }
 
-    override fun onStart() { super.onStart(); inForeground = true }
-    override fun onStop() { inForeground = false; super.onStop() }
+    override fun onStart() {
+        super.onStart(); inForeground = true
+        if (leftAt > 0 && System.currentTimeMillis() - leftAt > 30000 && getSharedPreferences("ui", MODE_PRIVATE).getString("pin", "").orEmpty().isNotEmpty()) locked = true
+    }
+    override fun onStop() { inForeground = false; leftAt = System.currentTimeMillis(); super.onStop() }
 
     @Composable
     private fun Splash() {
@@ -850,6 +877,30 @@ class MainActivity : ComponentActivity() {
                         SetSwitch("Не отправлять отчёт о прочтении", "Собеседники не увидят, что вы прочитали сообщение", Repo.noRead) { Repo.setFlag("noRead", it) }
                         SetSwitch("Не показывать, что я печатаю", "", Repo.noTyping) { Repo.setFlag("noTyping", it) }
                         SetHeader("Безопасность")
+                        var pinDialog by remember { mutableStateOf(false) }
+                        var pinText by remember { mutableStateOf("") }
+                        val pinSet = getSharedPreferences("ui", MODE_PRIVATE).getString("pin", "").orEmpty().isNotEmpty()
+                        var pinOn by remember { mutableStateOf(pinSet) }
+                        SetRow("lock", "Код-пароль", if (pinOn) "Включён: приложение просит код при входе" else "Выключен") { pinDialog = true; pinText = "" }
+                        if (pinDialog) AlertDialog(
+                            onDismissRequest = { pinDialog = false },
+                            title = { Text("Код-пароль") },
+                            text = { Column {
+                                Text("Введите 4 цифры. Приложение будет спрашивать код, когда вы возвращаетесь в него.", color = colors.onSurfaceVariant)
+                                Spacer(Modifier.height(8.dp))
+                                Field(pinText, { pinText = it.filter { c -> c.isDigit() }.take(4) }, "4 цифры", KeyboardType.NumberPassword)
+                            } },
+                            confirmButton = { TextButton(enabled = pinText.length == 4, onClick = {
+                                getSharedPreferences("ui", MODE_PRIVATE).edit().putString("pin", sha(pinText)).apply()
+                                pinOn = true; pinDialog = false
+                            }) { Text("Сохранить") } },
+                            dismissButton = { Row {
+                                if (pinOn) TextButton(onClick = {
+                                    getSharedPreferences("ui", MODE_PRIVATE).edit().remove("pin").apply(); pinOn = false; pinDialog = false
+                                }) { Text("Отключить", color = colors.error) }
+                                TextButton(onClick = { pinDialog = false }) { Text("Отмена") }
+                            } }
+                        )
                         SetRow("block", "Заблокированные", (Repo.me?.blocked?.size ?: 0).toString()) { page = "blocked" }
                     }
                     "blocked" -> {
@@ -869,6 +920,24 @@ class MainActivity : ComponentActivity() {
                             Row(Modifier.fillMaxWidth().clickable { themeMode = n; saveUi() }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                                 RadioButton(selected = themeMode == n, onClick = { themeMode = n; saveUi() })
                                 Text(label, fontSize = 16.sp)
+                            }
+                        }
+                        SetHeader("Цвет интерфейса")
+                        Row(Modifier.padding(horizontal = 20.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Accents.forEachIndexed { n, a ->
+                                Box(Modifier.size(40.dp).clip(CircleShape).background(a.second).clickable {
+                                    accent = n; getSharedPreferences("ui", MODE_PRIVATE).edit().putInt("accent", n).apply()
+                                }, contentAlignment = Alignment.Center) { if (accent == n) Ico("check", 22.dp, Color.White) }
+                            }
+                        }
+                        SetHeader("Фон чата")
+                        Row(Modifier.padding(horizontal = 20.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Walls.forEachIndexed { n, w ->
+                                val dk = themeMode == 2 || (themeMode == 0 && isSystemInDarkTheme())
+                                Box(Modifier.size(40.dp).clip(CircleShape).background(if (dk) w.third else w.second)
+                                    .border(2.dp, if (wall == n) colors.primary else colors.outlineVariant, CircleShape).clickable {
+                                        wall = n; getSharedPreferences("ui", MODE_PRIVATE).edit().putInt("wall", n).apply()
+                                    })
                             }
                         }
                         SetHeader("Размер текста")
@@ -1158,8 +1227,9 @@ class MainActivity : ComponentActivity() {
         val history = Repo.messages[other].orEmpty()
             .filter { !searching || needle.isBlank() || it.text.contains(needle.trim(), ignoreCase = true) }.asReversed()
         val mutedHere = other in Repo.muted
+        val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
         val colors = MaterialTheme.colorScheme
-        val wallpaper = if (themeMode == 2 || (themeMode == 0 && isSystemInDarkTheme())) Color(0xFF0E1621) else Color(0xFFD6E4C9)
+        val wallpaper = Walls[wall.coerceIn(0, Walls.lastIndex)].let { if (themeMode == 2 || (themeMode == 0 && isSystemInDarkTheme())) it.third else it.second }
         BackHandler { open = null }
         Column(Modifier.fillMaxSize().background(wallpaper).imePadding()) {
             Bar {
@@ -1231,7 +1301,12 @@ class MainActivity : ComponentActivity() {
                 }
             }
             if (Repo.info.isNotEmpty()) Text(Repo.info, Modifier.fillMaxWidth().background(colors.surface).padding(horizontal = 16.dp))
-            LazyColumn(Modifier.weight(1f).padding(horizontal = 8.dp), reverseLayout = true) {
+            val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+            LaunchedEffect(history.firstOrNull()?.id) {
+                val f = history.firstOrNull()
+                if (f != null && (f.mine || listState.firstVisibleItemIndex <= 2)) listState.animateScrollToItem(0)
+            }
+            LazyColumn(Modifier.weight(1f).padding(horizontal = 8.dp), state = listState, reverseLayout = true) {
                 items(history.size, key = { history[it].id }) { i ->
                     val m = history[i]
                     val older = history.getOrNull(i + 1)
@@ -1240,7 +1315,36 @@ class MainActivity : ComponentActivity() {
                             Text(day(m.time), Modifier.align(Alignment.CenterHorizontally).padding(8.dp)
                                 .background(colors.surface, CircleShape).padding(horizontal = 12.dp, vertical = 4.dp),
                                 fontSize = 12.sp, color = colors.onSurfaceVariant)
-                        Bubble(m, if (person?.group == true && !m.mine) (Repo.person(m.from)?.name ?: "…") else null) { selected = m }
+                        val swipe = remember(m.id) { mutableFloatStateOf(0f) }
+                        var dragging by remember(m.id) { mutableStateOf(false) }
+                        val thr = with(androidx.compose.ui.platform.LocalDensity.current) { 64.dp.toPx() }
+                        val shownDx by androidx.compose.animation.core.animateFloatAsState(swipe.floatValue,
+                            if (dragging) androidx.compose.animation.core.snap() else androidx.compose.animation.core.spring(), label = "swipe")
+                        Box(Modifier.fillMaxWidth().pointerInput(m.id) {
+                            androidx.compose.foundation.gestures.detectHorizontalDragGestures(
+                                onDragStart = { dragging = true },
+                                onDragEnd = {
+                                    dragging = false
+                                    if (swipe.floatValue <= -thr) {
+                                        replying = m; editing = null
+                                        haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress)
+                                    }
+                                    swipe.floatValue = 0f
+                                },
+                                onDragCancel = { dragging = false; swipe.floatValue = 0f }
+                            ) { change, amount ->
+                                change.consume()
+                                swipe.floatValue = (swipe.floatValue + amount).coerceIn(-thr * 1.4f, 0f)
+                            }
+                        }) {
+                            Box(Modifier.align(Alignment.CenterEnd).padding(end = 10.dp).graphicsLayer(alpha = (-shownDx / thr).coerceIn(0f, 1f))) {
+                                Box(Modifier.size(32.dp).background(colors.primary.copy(alpha = 0.2f), CircleShape), Alignment.Center) { Ico("reply", 18.dp, colors.primary) }
+                            }
+                            Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(shownDx.toInt(), 0) }) {
+                                Bubble(m, if (person?.group == true && !m.mine) (Repo.person(m.from)?.name ?: "…") else null,
+                                    onReact = { e -> Repo.react(other, m.id, e) }) { selected = m }
+                            }
+                        }
                     }
                 }
             }
@@ -1365,44 +1469,97 @@ class MainActivity : ComponentActivity() {
             )
         }
         selected?.let { m ->
-            AlertDialog(
-                onDismissRequest = { selected = null },
-                title = {
-                    Column {
-                        Reactions.chunked(6).forEach { line ->
-                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                line.forEach { emoji ->
-                                    Text(emoji, Modifier.clickable { Repo.react(other, m.id, emoji); selected = null }
-                                        .padding(4.dp), fontSize = 22.sp)
+            var shown by remember(m.id) { mutableStateOf(false) }
+            var more by remember(m.id) { mutableStateOf(false) }
+            LaunchedEffect(m.id) { shown = true }
+            val none = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+            androidx.compose.ui.window.Dialog(onDismissRequest = { selected = null },
+                properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)) {
+                Box(Modifier.fillMaxSize().clickable(interactionSource = none, indication = null) { selected = null }, contentAlignment = Alignment.Center) {
+                    androidx.compose.animation.AnimatedVisibility(visible = shown,
+                        enter = androidx.compose.animation.fadeIn(androidx.compose.animation.core.tween(160)) +
+                            androidx.compose.animation.scaleIn(initialScale = 0.88f, animationSpec = androidx.compose.animation.core.spring(0.7f, 500f)) +
+                            androidx.compose.animation.slideInVertically(androidx.compose.animation.core.tween(220)) { it / 14 }) {
+                        Column(Modifier.padding(16.dp).clickable(interactionSource = none, indication = null) {}, horizontalAlignment = Alignment.CenterHorizontally) {
+                            Column(Modifier.shadow(8.dp, RoundedCornerShape(26.dp)).background(colors.surface, RoundedCornerShape(26.dp)).padding(horizontal = 8.dp, vertical = 6.dp)) {
+                                (if (more) Reactions.chunked(6) else listOf(Reactions.take(6))).forEachIndexed { n, line ->
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        line.forEach { e ->
+                                            Text(e, Modifier.clip(CircleShape)
+                                                .background(if (m.myReact == e) colors.primary.copy(alpha = 0.25f) else Color.Transparent)
+                                                .clickable { Repo.react(other, m.id, e); selected = null }.padding(6.dp), fontSize = 26.sp)
+                                        }
+                                        if (n == 0) Box(Modifier.clip(CircleShape).clickable { more = !more }.padding(6.dp)) {
+                                            Ico(if (more) "close" else "plus", 22.dp, colors.onSurfaceVariant)
+                                        }
+                                    }
                                 }
                             }
-                        }
-                    }
-                },
-                text = {
-                    Column {
-                        TextButton(onClick = { replying = m; editing = null; selected = null }) { Text("Ответить") }
-                        TextButton(onClick = { forwarding = m; selected = null }) { Text("Переслать") }
-                        TextButton(onClick = { Repo.pinMessage(other, m); selected = null }) { Text("Закрепить") }
-                        if (m.text.isNotEmpty()) TextButton(onClick = { clipboard.setText(AnnotatedString(m.text)); selected = null }) { Text("Копировать") }
-                        TextButton(onClick = { Repo.deleteForMe(other, m.id); selected = null }) { Text("Удалить у меня") }
-                        if (!m.mine && person != null && person.group && myId != null && person.admins.contains(myId)) {
-                            TextButton(onClick = { Repo.delete(other, m.id); selected = null }) {
-                                Text("Удалить у всех", color = colors.error)
-                            }
-                        }
-                        if (m.mine) {
-                            TextButton(onClick = { editing = m; replying = null; draft = m.text; selected = null }) {
-                                Text("Изменить")
-                            }
-                            TextButton(onClick = { Repo.delete(other, m.id); selected = null }) {
-                                Text("Удалить у всех", color = colors.error)
+                            Spacer(Modifier.height(10.dp))
+                            Bubble(m, null) {}
+                            Spacer(Modifier.height(10.dp))
+                            Column(Modifier.width(250.dp).shadow(8.dp, RoundedCornerShape(18.dp)).background(colors.surface, RoundedCornerShape(18.dp)).padding(vertical = 4.dp)) {
+                                MenuAction("reply", "Ответить") { replying = m; editing = null; selected = null }
+                                MenuAction("forward", "Переслать") { forwarding = m; selected = null }
+                                MenuAction("pin", "Закрепить") { Repo.pinMessage(other, m); selected = null }
+                                if (m.text.isNotEmpty()) MenuAction("copy", "Копировать") { clipboard.setText(AnnotatedString(m.text)); selected = null }
+                                if (m.mine && m.text.isNotEmpty() && m.url.isEmpty()) MenuAction("edit", "Изменить") { editing = m; replying = null; draft = m.text; selected = null }
+                                MenuAction("eyeOff", "Удалить у меня") { Repo.deleteForMe(other, m.id); selected = null }
+                                if (m.mine || (person != null && person.group && myId != null && person.admins.contains(myId)))
+                                    MenuAction("trash", "Удалить у всех", true) { Repo.delete(other, m.id); selected = null }
                             }
                         }
                     }
-                },
-                confirmButton = { TextButton(onClick = { selected = null }) { Text("Закрыть") } }
-            )
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun MenuAction(icon: String, label: String, danger: Boolean = false, onClick: () -> Unit) {
+        val c = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+        Row(Modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 16.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
+            Ico(icon, 20.dp, c)
+            Spacer(Modifier.width(14.dp))
+            Text(label, color = c, fontSize = 16.sp)
+        }
+    }
+
+    @Composable
+    private fun PinScreen() {
+        val pin = getSharedPreferences("ui", MODE_PRIVATE).getString("pin", "").orEmpty()
+        var entered by remember { mutableStateOf("") }
+        var bad by remember { mutableStateOf(false) }
+        LaunchedEffect(entered) {
+            if (entered.length == 4) {
+                if (sha(entered) == pin) locked = false else { bad = true; entered = "" }
+            }
+        }
+        Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0xFF0A5CE6), Color(0xFF1BA0FF)))),
+            contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.safeDrawingPadding().padding(24.dp)) {
+                Image(androidx.compose.ui.res.painterResource(R.drawable.logo), null, Modifier.size(84.dp).clip(RoundedCornerShape(20.dp)))
+                Spacer(Modifier.height(16.dp))
+                Text(if (bad) "Неверный код" else "Введите код-пароль", color = Color.White, fontSize = 18.sp)
+                Spacer(Modifier.height(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    repeat(4) { n -> Box(Modifier.size(14.dp).background(if (n < entered.length) Color.White else Color.White.copy(alpha = 0.3f), CircleShape)) }
+                }
+                Spacer(Modifier.height(24.dp))
+                listOf(listOf("1", "2", "3"), listOf("4", "5", "6"), listOf("7", "8", "9"), listOf("", "0", "<")).forEach { line ->
+                    Row(horizontalArrangement = Arrangement.spacedBy(18.dp), modifier = Modifier.padding(vertical = 6.dp)) {
+                        line.forEach { k ->
+                            Box(Modifier.size(68.dp).clip(CircleShape).background(if (k.isEmpty()) Color.Transparent else Color.White.copy(alpha = 0.18f))
+                                .clickable(enabled = k.isNotEmpty()) {
+                                    bad = false
+                                    if (k == "<") entered = entered.dropLast(1) else if (entered.length < 4) entered += k
+                                }, contentAlignment = Alignment.Center) {
+                                if (k == "<") Ico("back", 26.dp, Color.White) else Text(k, color = Color.White, fontSize = 26.sp)
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1430,7 +1587,7 @@ class MainActivity : ComponentActivity() {
 
     @OptIn(ExperimentalFoundationApi::class)
     @Composable
-    private fun Bubble(m: Message, sender: String?, menu: () -> Unit) {
+    private fun Bubble(m: Message, sender: String?, onReact: (String) -> Unit = {}, menu: () -> Unit) {
         val colors = MaterialTheme.colorScheme
         val shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp,
             bottomStart = if (m.mine) 18.dp else 4.dp, bottomEnd = if (m.mine) 4.dp else 18.dp)
@@ -1440,7 +1597,7 @@ class MainActivity : ComponentActivity() {
             contentAlignment = if (m.mine) Alignment.CenterEnd else Alignment.CenterStart) {
             Column(Modifier.widthIn(max = 300.dp)
                 .background(if (big) Color.Transparent else if (m.mine) colors.primaryContainer else colors.surface, shape)
-                .combinedClickable(onClick = {}, onLongClick = menu)
+                .combinedClickable(onClick = menu, onLongClick = menu)
                 .padding(horizontal = 12.dp, vertical = 7.dp)) {
                 if (sender != null) Text(sender, color = colors.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                 if (m.fwd.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1470,7 +1627,17 @@ class MainActivity : ComponentActivity() {
                 }
                 if (big) Text(m.text, fontSize = 64.sp)
                 else if (m.text.isNotEmpty()) Text(mentionText(m.text, colors.primary), color = textColor, fontSize = 16.sp)
-                if (m.reactions.isNotEmpty()) Text(m.reactions, fontSize = 16.sp)
+                if (m.reactMap.isNotEmpty()) Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    m.reactMap.forEach { (e, n) ->
+                        val mineR = m.myReact == e
+                        Row(Modifier.clip(RoundedCornerShape(12.dp))
+                            .background(if (mineR) colors.primary else colors.primary.copy(alpha = 0.14f))
+                            .clickable { onReact(e) }.padding(horizontal = 8.dp, vertical = 3.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(e, fontSize = 14.sp)
+                            if (n > 1) { Spacer(Modifier.width(4.dp)); Text(n.toString(), fontSize = 12.sp, color = if (mineR) colors.onPrimary else textColor) }
+                        }
+                    }
+                }
                 val markColor = if (m.mine && m.status == "read") Color(0xFF39A83B) else textColor.copy(alpha = 0.55f)
                 Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
                     Text((if (m.edited) "изменено " else "") + clock(m.time), fontSize = 11.sp, color = markColor)

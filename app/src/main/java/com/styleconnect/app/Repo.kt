@@ -31,7 +31,8 @@ data class Message(val id: String, val text: String, val mine: Boolean, val time
     val edited: Boolean = false, val reactions: String = "",
     val url: String = "", val image: Boolean = false, val fname: String = "",
     val from: String = "", val voice: Boolean = false, val dur: Int = 0,
-    val replyName: String = "", val replyText: String = "", val fwd: String = "")
+    val replyName: String = "", val replyText: String = "", val fwd: String = "",
+    val reactMap: Map<String, Int> = emptyMap(), val myReact: String = "")
 
 /** All Firebase work. Callbacks arrive on the main thread. */
 object Repo {
@@ -419,13 +420,17 @@ object Repo {
             } catch (_: Exception) { return@mapNotNull null }
             val time = d.getTimestamp("time", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.toDate()?.time ?: 0L
             val status = if (d.metadata.hasPendingWrites() && from == uid) "pending" else d.getString("status") ?: "sent"
-            val reactions = (d.get("reactions") as? Map<*, *>)?.values?.joinToString(" ").orEmpty()
+            val rmap = d.get("reactions") as? Map<*, *>
+            val reactions = rmap?.values?.joinToString(" ").orEmpty()
+            val counts = rmap?.values?.filterIsInstance<String>()?.groupingBy { it }?.eachCount().orEmpty()
+            val myReact = rmap?.get(uid) as? String ?: ""
             if (clearedAt > 0L && time in 1L..clearedAt) return@mapNotNull null
             val reply = d.get("reply") as? Map<*, *>
             Message(d.id, text, from == uid, time, status, d.getBoolean("edited") == true, reactions,
                 d.getString("url").orEmpty(), d.getString("kind") == "image", d.getString("fname").orEmpty(),
                 from, d.getString("kind") == "voice", (d.getLong("dur") ?: 0L).toInt(),
-                reply?.get("name") as? String ?: "", reply?.get("text") as? String ?: "", d.getString("fwd").orEmpty())
+                reply?.get("name") as? String ?: "", reply?.get("text") as? String ?: "", d.getString("fwd").orEmpty(),
+                counts, myReact)
         }
     }
 
