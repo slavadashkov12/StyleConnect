@@ -122,6 +122,11 @@ object Calls {
             }
         }.start()
         if (!a.caller) listenCand(a.id, "callerCand")
+        if (!a.caller) watchDoc(a)
+    }
+
+    /** The caller may listen only after the call document exists, or the security rules reject the listener. */
+    private fun watchDoc(a: ActiveCall) {
         listeners.add(doc(a.id).addSnapshotListener { s, _ ->
             val d = s?.data ?: return@addSnapshotListener
             val st = d["state"] as? String
@@ -167,7 +172,7 @@ object Calls {
             doc(a.id).set(mapOf("caller" to uid, "callee" to a.other, "video" to a.video, "state" to "ringing",
                 "offer" to mapOf("type" to offer.getString("type"), "sdp" to offer.getString("sdp")),
                 "created" to FieldValue.serverTimestamp()))
-            listenCand(a.id, "calleeCand")
+                .addOnSuccessListener { watchDoc(a); listenCand(a.id, "calleeCand") }
             Notify.send(Repo.chatId(a.other), false, mapOf("text" to (if (a.video) "📹 Входящий видеозвонок" else "📞 Входящий звонок")))
         }
         @JavascriptInterface fun onAnswer(json: String) {
@@ -198,6 +203,8 @@ fun CallScreen(call: ActiveCall) {
     val person = Repo.person(call.other)
     var muted by remember { mutableStateOf(false) }
     var camOn by remember { mutableStateOf(call.video) }
+    var loud by remember { mutableStateOf(call.video) }
+    val am = androidx.compose.ui.platform.LocalContext.current.getSystemService(android.content.Context.AUDIO_SERVICE) as android.media.AudioManager
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
     LaunchedEffect(Unit) { while (true) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(500) } }
     DisposableEffect(Unit) { onDispose { Calls.web = null } }
@@ -212,7 +219,10 @@ fun CallScreen(call: ActiveCall) {
                 }
                 addJavascriptInterface(Calls.Bridge(), "Android")
                 Calls.web = this
-                loadUrl("file:///android_asset/call.html")
+                val page = ctx.assets.open("call.html").bufferedReader().readText()
+                val lib = ctx.assets.open("rtc.js").bufferedReader().readText()
+                // https base URL makes the page a secure context, which getUserMedia requires
+                loadDataWithBaseURL("https://sc.styleconnect.app/", page.replace("<script src=\"rtc.js\"></script>", "<script>$lib</script>"), "text/html", "utf-8", null)
             }
         })
         Column(Modifier.fillMaxSize().statusBarsPadding().navigationBarsPadding().padding(24.dp),
@@ -228,6 +238,10 @@ fun CallScreen(call: ActiveCall) {
                 Box(Modifier.size(60.dp).background(if (muted) Color.White else Color(0x44FFFFFF), CircleShape).clickable {
                     muted = !muted; Calls.web?.evaluateJavascript("Call.mute($muted)", null)
                 }, Alignment.Center) { Ico("mic", 28.dp, if (muted) Color.Black else Color.White) }
+                Box(Modifier.size(60.dp).background(if (loud) Color.White else Color(0x44FFFFFF), CircleShape).clickable {
+                    loud = !loud
+                    @Suppress("DEPRECATION") run { am.isSpeakerphoneOn = loud }
+                }, Alignment.Center) { Ico("speaker", 28.dp, if (loud) Color.Black else Color.White) }
                 if (call.video) Box(Modifier.size(60.dp).background(if (!camOn) Color.White else Color(0x44FFFFFF), CircleShape).clickable {
                     camOn = !camOn; Calls.web?.evaluateJavascript("Call.camera($camOn)", null)
                 }, Alignment.Center) { Ico("video", 28.dp, if (!camOn) Color.Black else Color.White) }

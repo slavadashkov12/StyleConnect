@@ -52,6 +52,7 @@ private val IconData: Map<String, List<String>> = mapOf(
     "eye" to listOf("M2.5 12c1-2 4.5-6 9.5-6s8.5 4 9.5 6c-1 2-4.5 6-9.5 6S3.5 14 2.5 12z", "M9 12a3 3 0 1 0 6 0a3 3 0 1 0 -6 0z"),
     "download" to listOf("M12 4v11", "M7 11l5 5 5-5", "M5 20h14"),
     "close" to listOf("M6 6l12 12", "M18 6L6 18"),
+    "speaker" to listOf("M4 9v6h4l5 4V5L8 9z", "M16 9a4 4 0 0 1 0 6", "M18.5 6.5a8 8 0 0 1 0 11"),
     "phone" to listOf("M5 4h4l2 5-2.5 1.5a11 11 0 0 0 5 5L15 13l5 2v4a2 2 0 0 1-2 2A16 16 0 0 1 3 6a2 2 0 0 1 2-2z"),
     "video" to listOf("M3 7h12v10H3z", "M15 11l6-4v10l-6-4"),
     "camera" to listOf("M4 7h3l2-3h6l2 3h3v13H4z", "M8.5 13.5a3.5 3.5 0 1 0 7.0 0a3.5 3.5 0 1 0 -7.0 0z"),

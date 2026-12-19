@@ -11,7 +11,7 @@ function make(video, ice) {
   wantVideo = video;
   rtc = createRtc({ video, ice: ice || undefined,
     onCandidate: (c) => send("onCand", c),
-    onRemote: (s) => { const r = document.getElementById("r"); r.srcObject = s; r.play().catch(() => {}); },
+    onRemote: (s) => { const r = document.getElementById("r"); r.srcObject = s; r.muted = false; r.volume = 1; r.play().catch(() => {}); },
     onState: (s) => send("onState", s) });
 }
 async function media() {

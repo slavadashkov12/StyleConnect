@@ -1064,13 +1064,22 @@ function beep(on) {
   const tick = () => { if (!live) return; const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = 480; g.gain.value = 0.08; o.connect(g); g.connect(ctx.destination); o.start(); o.stop(ctx.currentTime + 0.4); setTimeout(tick, 1600); };
   tick(); ringAudio = { pause: () => { live = false; try { ctx.close(); } catch (_) {} } };
 }
+async function fetchIce() {
+  try {
+    const t = await auth.currentUser.getIdToken();
+    const r = await fetch(PUSH_URL.replace(/\/$/, "") + "/turn", { method: "POST", headers: { Authorization: "Bearer " + t } });
+    if (!r.ok) throw new Error("no turn");
+    const j = await r.json(); return j.iceServers || window.SC_ICE;
+  } catch (e) { return window.SC_ICE; }
+}
 async function runCall(role, id, other, video, offer) {
   const ref = callRef(id), ui = callUi(users.get(other)?.name || "…", video);
+  const ice = await fetchIce();
   call = { id, role, other, video, ui, unsubs: [], t0: 0, ended: false };
   const c = call; let answered = role === "callee";
-  const rtc = createRtc({ video,
+  const rtc = createRtc({ video, ice,
     onCandidate: (x) => addDoc(collection(ref, role === "caller" ? "callerCand" : "calleeCand"), { candidate: x.candidate, sdpMid: x.sdpMid || "", sdpMLineIndex: x.sdpMLineIndex ?? 0 }).catch(() => {}),
-    onRemote: (s) => { ui.rv.srcObject = s; ui.rv.play().catch(() => {}); },
+    onRemote: (s) => { ui.rv.srcObject = s; ui.rv.muted = false; ui.rv.volume = 1; ui.rv.play().catch(() => {}); },
     onState: (s) => { if (s === "connected") { c.t0 = c.t0 || Date.now(); } if (s === "failed") finishCall("Связь прервана"); } });
   c.rtc = rtc;
   const timer = setInterval(() => { if (c.t0 && !c.ended) { const s = Math.floor((Date.now() - c.t0) / 1000); ui.st.textContent = Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); } }, 500); c.unsubs.push(() => clearInterval(timer));
@@ -1081,6 +1090,7 @@ async function runCall(role, id, other, video, offer) {
   let local;
   try { local = await rtc.start(); } catch (e) { note("Нет доступа к микрофону или камере"); finishCall("", true); return; }
   if (video) ui.lv.srcObject = local;
+  const listen = () => {
   c.unsubs.push(onSnapshot(callRef(id), (s) => {
     const d = s.data(); if (!d) return;
     if (role === "caller" && d.answer && !answered) { answered = true; ui.st.textContent = "Соединение…"; rtc.setAnswer(d.answer); }
@@ -1088,10 +1098,13 @@ async function runCall(role, id, other, video, offer) {
   }));
   c.unsubs.push(onSnapshot(collection(ref, role === "caller" ? "calleeCand" : "callerCand"), (s) =>
     s.docChanges().forEach((ch) => ch.type === "added" && rtc.addCand(ch.doc.data()))));
+  };
+  if (role === "callee") listen();
   if (role === "caller") {
     ui.st.textContent = "Вызов…";
     const off = await rtc.offer();
     await setDoc(ref, { caller: me.uid, callee: other, video, state: "ringing", offer: off, created: serverTimestamp() });
+    listen();
     const ch = chats.get(chatIdOf(me.uid, other)); if (ch) pushNotify(ch, { text: video ? "📹 Входящий видеозвонок" : "📞 Входящий звонок" });
     const to = setTimeout(() => { if (!c.t0) { updateDoc(ref, { state: "ended", missed: true }).catch(() => {}); finishCall("Нет ответа"); } }, 45000);
     c.unsubs.push(() => clearTimeout(to));
