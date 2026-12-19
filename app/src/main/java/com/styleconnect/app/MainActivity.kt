@@ -3,6 +3,11 @@ package com.styleconnect.app
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.border
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.compositeOver
@@ -63,6 +68,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
@@ -136,6 +142,8 @@ class MainActivity : ComponentActivity() {
     private var themeMode by mutableStateOf(0)
     private var accent by mutableStateOf(0)
     private var wall by mutableStateOf(0)
+    private var pattern by mutableStateOf(true)
+    private var recDx by mutableStateOf(0f)
     private var locked by mutableStateOf(false)
     private var leftAt = 0L
     private var textScale by mutableStateOf(1f)
@@ -176,6 +184,7 @@ class MainActivity : ComponentActivity() {
         textScale = ui.getFloat("scale", 1f)
         accent = ui.getInt("accent", 0)
         wall = ui.getInt("wall", 0)
+        pattern = ui.getBoolean("pat", true)
         locked = ui.getString("pin", "").orEmpty().isNotEmpty()
         setContent {
             val dark = themeMode == 2 || (themeMode == 0 && isSystemInDarkTheme())
@@ -385,6 +394,26 @@ class MainActivity : ComponentActivity() {
         Cloud.upload(this, Uri.fromFile(file), "voice.m4a", "audio/mp4") { res, err ->
             if (res == null) Repo.info = err ?: "Не удалось отправить"
             else { Repo.info = ""; Repo.sendVoice(other, res.url, seconds) }
+        }
+    }
+
+    @Composable
+    private fun RecBar(modifier: Modifier) {
+        val colors = MaterialTheme.colorScheme
+        var now by remember { mutableStateOf(System.currentTimeMillis()) }
+        LaunchedEffect(recording) { while (recording) { now = System.currentTimeMillis(); kotlinx.coroutines.delay(100) } }
+        val pulse by androidx.compose.animation.core.rememberInfiniteTransition(label = "rec").animateFloat(
+            1f, 0.25f, androidx.compose.animation.core.infiniteRepeatable(androidx.compose.animation.core.tween(700),
+                androidx.compose.animation.core.RepeatMode.Reverse), label = "pulse")
+        val t = ((now - recStart).coerceAtLeast(0) / 100).toInt()
+        Row(modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(12.dp).graphicsLayer { alpha = pulse }.background(Color(0xFFE53935), CircleShape))
+            Spacer(Modifier.width(10.dp))
+            Text("%d:%02d,%d".format(t / 600, (t / 10) % 60, t % 10), fontSize = 18.sp, fontWeight = FontWeight.Medium)
+            Spacer(Modifier.weight(1f))
+            Text("‹  Проведите влево для отмены", color = colors.onSurfaceVariant, fontSize = 14.sp,
+                modifier = Modifier.graphicsLayer { translationX = recDx / 2; alpha = (1f + recDx / 400f).coerceIn(0.2f, 1f) })
+            Spacer(Modifier.width(12.dp))
         }
     }
 
@@ -941,6 +970,9 @@ class MainActivity : ComponentActivity() {
                                     })
                             }
                         }
+                        SetSwitch("Узор на фоне", "Сердечки, звёздочки и надписи", pattern) {
+                            pattern = it; getSharedPreferences("ui", MODE_PRIVATE).edit().putBoolean("pat", it).apply()
+                        }
                         SetHeader("Размер текста")
                         Slider(value = textScale, onValueChange = { textScale = (Math.round(it * 20) / 20f) }, onValueChangeFinished = { saveUi() },
                             valueRange = 0.85f..1.3f, modifier = Modifier.padding(horizontal = 20.dp))
@@ -1067,10 +1099,12 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(Unit) { checkUpdate() }
         val q = search.trim().lowercase().removePrefix("@")
         val list = Repo.people.values
-            .filter { p -> q.isEmpty() || p.name.lowercase().contains(q) || p.handle.contains(q) ||
-                Repo.messages[p.uid].orEmpty().any { it.text.lowercase().contains(q) } }
+            .filter { p -> q.isEmpty() || p.name.lowercase().contains(q) || p.handle.contains(q) }
             .sortedWith(compareByDescending<Person> { it.uid in Repo.pins }
                 .thenByDescending { Repo.messages[it.uid]?.lastOrNull()?.time ?: 0L })
+        val hits = if (q.length < 2) emptyList() else Repo.people.values.flatMap { p ->
+            Repo.messages[p.uid].orEmpty().filter { it.text.lowercase().contains(q) }.map { p to it }
+        }.sortedByDescending { it.second.time }.take(40)
         Column(Modifier.fillMaxSize().imePadding()) {
             Bar {
                 Column(Modifier.weight(1f).padding(start = 8.dp)) {
@@ -1090,7 +1124,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
             Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Input(search, { search = it }, "Поиск по @имени", Modifier.weight(1f), 1)
+                Input(search, { search = it }, "Поиск", Modifier.weight(1f), 1)
                 if (search.isNotBlank()) TextButton(onClick = {
                     Repo.find(search) { search = ""; open = it }
                 }) { Text("Найти") }
@@ -1106,6 +1140,11 @@ class MainActivity : ComponentActivity() {
                     Text("Найдите друга по @имени", color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
                 }
             } else LazyColumn(Modifier.weight(1f)) {
+                if (q.isNotEmpty()) item(key = "h-chats") {
+                    Text("Чаты и контакты", Modifier.padding(start = 16.dp, top = 10.dp, bottom = 4.dp), color = colors.primary,
+                        fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    if (list.isEmpty()) Text("Среди ваших чатов нет совпадений", Modifier.padding(horizontal = 16.dp, vertical = 6.dp), color = colors.onSurfaceVariant)
+                }
                 items(list, key = { it.uid }) { p ->
                     val history = Repo.messages[p.uid].orEmpty()
                     val last = history.lastOrNull()
@@ -1135,6 +1174,49 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                     HorizontalDivider(Modifier.padding(start = 78.dp), color = colors.outlineVariant)
+                }
+                if (q.matches(Regex("[a-z0-9_]{3,20}"))) {
+                    item(key = "h-global") {
+                        Text("Глобальный поиск", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp), color = colors.primary,
+                            fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                        Row(Modifier.fillMaxWidth().clickable { Repo.find(q) { search = ""; open = it } }
+                            .padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Box(Modifier.size(46.dp).background(colors.surfaceVariant, CircleShape), Alignment.Center) { Ico("search", 22.dp, colors.onSurfaceVariant) }
+                            Column(Modifier.padding(start = 12.dp)) {
+                                Text("@" + q, fontSize = 17.sp, fontWeight = FontWeight.SemiBold)
+                                Text("Найти человека по имени пользователя", color = colors.onSurfaceVariant, fontSize = 14.sp)
+                            }
+                        }
+                    }
+                }
+                if (hits.isNotEmpty()) {
+                    item(key = "h-msgs") {
+                        Text("Сообщения", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp), color = colors.primary,
+                            fontSize = 14.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                    items(hits.size, key = { "hit-" + hits[it].first.uid + hits[it].second.id }) { i ->
+                        val (p, m) = hits[i]
+                        val flat = m.text.replace("\n", " ")
+                        val at = (flat.lowercase().indexOf(q) - 18).coerceAtLeast(0)
+                        val snip = (if (at > 0) "…" else "") + flat.substring(at).take(90)
+                        val from = snip.lowercase().indexOf(q)
+                        val ann = androidx.compose.ui.text.buildAnnotatedString {
+                            append(snip)
+                            if (from >= 0) addStyle(androidx.compose.ui.text.SpanStyle(color = colors.primary, fontWeight = FontWeight.SemiBold), from, from + q.length)
+                        }
+                        Row(Modifier.fillMaxWidth().clickable { Repo.info = ""; open = p.uid }
+                            .padding(horizontal = 12.dp, vertical = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Avatar(p.name, 46, url = p.avatar)
+                            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                                Row {
+                                    Text(p.name, Modifier.weight(1f), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(clock(m.time), fontSize = 12.sp, color = colors.onSurfaceVariant)
+                                }
+                                Text(ann, fontSize = 15.sp, maxLines = 2, overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant)
+                            }
+                        }
+                        HorizontalDivider(Modifier.padding(start = 70.dp), color = colors.outlineVariant)
+                    }
                 }
             }
         }
@@ -1232,7 +1314,8 @@ class MainActivity : ComponentActivity() {
         val colors = MaterialTheme.colorScheme
         val wallpaper = Walls[wall.coerceIn(0, Walls.lastIndex)].let { if (themeMode == 2 || (themeMode == 0 && isSystemInDarkTheme())) it.third else it.second }
         BackHandler { open = null }
-        Column(Modifier.fillMaxSize().background(wallpaper).imePadding()) {
+        val darkWall = themeMode == 2 || (themeMode == 0 && isSystemInDarkTheme())
+        Column(Modifier.fillMaxSize().background(wallpaper).drawBehind { if (pattern) drawChatPattern(darkWall) }.imePadding()) {
             Bar {
                 TextButton(onClick = { open = null }) { Text("←", fontSize = 24.sp) }
                 Row(Modifier.weight(1f).clickable(enabled = person != null) { profile = other },
@@ -1363,11 +1446,6 @@ class MainActivity : ComponentActivity() {
                 if (iBlocked) "Вы заблокировали этого пользователя" else "Пользователь ограничил сообщения",
                 Modifier.fillMaxWidth().background(colors.surface).padding(8.dp),
                 textAlign = TextAlign.Center, color = colors.onSurfaceVariant)
-            if (recording) Row(Modifier.fillMaxWidth().background(colors.surface).padding(start = 16.dp),
-                verticalAlignment = Alignment.CenterVertically) {
-                Text("● Запись… нажмите ■, чтобы отправить", Modifier.weight(1f), color = colors.error)
-                TextButton(onClick = { stopRecording(null) }) { Text("Отмена") }
-            }
             val context = editing ?: replying
             if (context != null) Surface(color = colors.surface) {
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1384,27 +1462,53 @@ class MainActivity : ComponentActivity() {
             Surface(color = colors.surface) {
                 Row(Modifier.fillMaxWidth().then(if (emojiPanel) Modifier else Modifier.navigationBarsPadding()).padding(8.dp),
                     verticalAlignment = Alignment.Bottom) {
+                    if (recording) RecBar(Modifier.weight(1f).align(Alignment.CenterVertically)) else {
                     TextButton(onClick = { picker.launch("*/*") }, enabled = !iBlocked && !blockedMe) { Ico("attach", 24.dp, colors.onSurfaceVariant) }
                     TextButton(onClick = { emojiPanel = !emojiPanel }) { Ico(if (emojiPanel) "close" else "smile", 24.dp, colors.onSurfaceVariant) }
                     Input(draft, { draft = it.take(4000); if (it.isNotEmpty()) Repo.typing(other) }, "Сообщение", Modifier.weight(1f), 5)
+                    }
                     Spacer(Modifier.width(8.dp))
                     val ready = person != null && draft.isNotBlank() && !iBlocked && !blockedMe
                     val canRecord = person != null && draft.isBlank() && editing == null && !iBlocked && !blockedMe
                     val active = ready || canRecord || recording
-                    Box(Modifier.size(52.dp).clip(CircleShape)
+                    val cancelPx = with(androidx.compose.ui.platform.LocalDensity.current) { 110.dp.toPx() }
+                    Box(Modifier.graphicsLayer { val k = if (recording) 1.4f else 1f; scaleX = k; scaleY = k }
+                        .size(52.dp).clip(CircleShape)
                         .background(if (active) colors.primary else colors.surfaceVariant)
-                        .clickable(enabled = active) {
-                            if (recording) stopRecording(other)
-                            else if (canRecord) startRecording()
-                            else {
-                                val edit = editing
-                                val done = if (edit != null) Repo.edit(other, edit.id, draft.trim())
-                                    else Repo.send(other, draft.trim(), replying)
-                                if (done) { draft = ""; editing = null; replying = null }
+                        .pointerInput(canRecord, ready, other, draft, editing, replying) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown()
+                                if (canRecord) {
+                                    startRecording()
+                                    val t0 = System.currentTimeMillis()
+                                    var cancelled = false
+                                    while (true) {
+                                        val ev = awaitPointerEvent()
+                                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                        if (!ch.pressed) break
+                                        recDx = (ch.position.x - down.position.x).coerceAtMost(0f)
+                                        if (recDx < -cancelPx) { cancelled = true; break }
+                                    }
+                                    recDx = 0f
+                                    val held = System.currentTimeMillis() - t0
+                                    if (cancelled) stopRecording(null)
+                                    else if (held < 500) {
+                                        stopRecording(null)
+                                        android.widget.Toast.makeText(this@MainActivity, "Удерживайте кнопку, чтобы записать голосовое", android.widget.Toast.LENGTH_SHORT).show()
+                                    } else stopRecording(other)
+                                } else if (ready) {
+                                    val up = waitForUpOrCancellation()
+                                    if (up != null) {
+                                        val edit = editing
+                                        val done = if (edit != null) Repo.edit(other, edit.id, draft.trim())
+                                            else Repo.send(other, draft.trim(), replying)
+                                        if (done) { draft = ""; editing = null; replying = null }
+                                    }
+                                }
                             }
                         },
                         contentAlignment = Alignment.Center) {
-                        Ico(if (recording) "stop" else if (draft.isBlank() && editing == null) "mic" else "send", 24.dp,
+                        Ico(if (draft.isBlank() && editing == null) "mic" else "send", 24.dp,
                             if (active) colors.onPrimary else colors.onSurfaceVariant)
                     }
                 }
@@ -1615,8 +1719,31 @@ class MainActivity : ComponentActivity() {
                     Box(Modifier.size(40.dp).background(colors.primary, CircleShape), Alignment.Center) {
                         Ico(if (playingUrl == m.url) "pause" else "play", 20.dp, colors.onPrimary)
                     }
-                    Spacer(Modifier.width(8.dp))
-                    Text("%d:%02d".format(m.dur / 60, m.dur % 60), color = textColor)
+                    Spacer(Modifier.width(10.dp))
+                    val playing = playingUrl == m.url
+                    var prog by remember(m.id) { mutableFloatStateOf(0f) }
+                    var shown by remember(m.id) { mutableIntStateOf(0) }
+                    LaunchedEffect(playing) {
+                        if (!playing) { prog = 0f; shown = 0 } else while (true) {
+                            val p = player
+                            if (p != null) try { val d = p.duration; if (d > 0) prog = p.currentPosition / d.toFloat(); shown = p.currentPosition / 1000 } catch (_: Exception) { }
+                            kotlinx.coroutines.delay(100)
+                        }
+                    }
+                    Column {
+                        val on = colors.primary; val off = textColor.copy(alpha = 0.35f)
+                        Canvas(Modifier.width(140.dp).height(28.dp)) {
+                            val n = 28; val gap = size.width / n; val rnd = java.util.Random(m.id.hashCode().toLong())
+                            for (i in 0 until n) {
+                                val hh = (0.25f + rnd.nextFloat() * 0.75f) * size.height
+                                val x = gap * i + gap / 2
+                                drawLine(if (i.toFloat() / n < prog) on else off, Offset(x, size.height / 2 - hh / 2),
+                                    Offset(x, size.height / 2 + hh / 2), 2.6.dp.toPx(), StrokeCap.Round)
+                            }
+                        }
+                        val sec = if (playing) shown else m.dur
+                        Text("%d:%02d".format(sec / 60, sec % 60), color = textColor.copy(alpha = 0.7f), fontSize = 12.sp)
+                    }
                 } else if (m.url.isNotEmpty()) {
                     if (m.image) AttachedImage(m.url) else Row(Modifier.clickable { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(m.url))) }.padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically) {

@@ -45,6 +45,23 @@ const applyUi = () => {
     else { root.style.removeProperty("--accent"); root.style.removeProperty("--mine"); }
     const wc = (isDarkNow() ? WALLS_D : WALLS_L)[w];
     if (wc) root.style.setProperty("--wall", wc); else root.style.removeProperty("--wall");
+    const mn = document.getElementById("main");
+    if (mn) {
+      if (lsGet("sc.pat", "1") === "1") {
+        const dk = isDarkNow(), c = dk ? "#ffffff" : "#1b3a5c", o = dk ? ".07" : ".09";
+        const svg = `<svg xmlns='http://www.w3.org/2000/svg' width='220' height='220' fill='none' stroke='${c}' stroke-opacity='${o}' stroke-width='2' stroke-linecap='round' stroke-linejoin='round' font-family='Arial,sans-serif' font-weight='700' font-size='15' fill-opacity='${o}'>`
+          + `<path d='M30 42c-8-8-4-18 4-18 4 0 6 3 6 3s2-3 6-3c8 0 12 10 4 18l-10 10z' transform='rotate(-14 40 40)'/>`
+          + `<path d='M150 30l5 11 12 1-9 8 3 12-11-6-11 6 3-12-9-8 12-1z'/>`
+          + `<circle cx='105' cy='28' r='9'/><circle cx='190' cy='110' r='5'/>`
+          + `<path d='M20 120h16M28 112v16'/><path d='M90 100q8-10 16 0t16 0t16 0'/>`
+          + `<text x='60' y='170' fill='${c}' stroke='none' transform='rotate(-12 60 170)'>StyleConnect</text>`
+          + `<path d='M170 170l12 12m0-12l-12 12'/><rect x='120' y='150' width='18' height='18' rx='5' transform='rotate(18 129 159)'/>`
+          + `<path d='M12 190l8-14 8 14z'/><path d='M180 60q10 6 0 14'/>`
+          + `<text x='130' y='215' fill='${c}' stroke='none' font-size='12' transform='rotate(8 130 215)'>привет</text></svg>`;
+        mn.style.backgroundImage = "url(\"data:image/svg+xml," + encodeURIComponent(svg) + "\")";
+        mn.style.backgroundSize = "220px 220px";
+      } else { mn.style.backgroundImage = "none"; }
+    }
   } catch (e) {}
 };
 applyUi();
@@ -311,6 +328,8 @@ function renderList() {
     .sort((a, b) => (pins.has(b.id) - pins.has(a.id)) || (b.order - a.order));
   const box = $("list"); box.innerHTML = "";
   if (!list.length && !q) box.append(h("div", { class: "none" }, "Тут пока ничего нет"));
+  if (q) box.append(h("div", { class: "shead" }, "Чаты и контакты"));
+  if (q && !list.length) box.append(h("div", { class: "none", style: "margin:10px" }, "Среди ваших чатов нет совпадений"));
   list.forEach((c) => {
     const sub = isTyping(c) ? h("small", { class: "typing" }, "печатает…")
       : h("small", {}, c.last ? (c.last.from === me.uid ? "Вы: " : (c.group ? (users.get(c.last.from)?.name || "") + ": " : "")) + preview(c.last)
@@ -322,6 +341,37 @@ function renderList() {
       h("div", { class: "r" }, h("small", {}, c.last ? hhmm(ms(c.last.time)) : ""), c.ment ? h("span", { class: "badge", style: "margin-right:4px" }, "@") : null, c.unread ? h("span", { class: "badge" }, String(c.unread)) : null));
     box.append(row);
   });
+  if (q) searchExtra(box, q);
+}
+const hl = (text, q) => {
+  const i = text.toLowerCase().indexOf(q); if (i < 0) return [text];
+  return [text.slice(0, i), h("mark", {}, text.slice(i, i + q.length)), text.slice(i + q.length)];
+};
+function searchExtra(box, q) {
+  if (/^[a-z0-9_]{3,20}$/.test(q)) {
+    box.append(h("div", { class: "shead" }, "Глобальный поиск"));
+    const row = h("div", { class: "chat", onclick: async () => {
+      note("Ищу…");
+      try { const hd = await getDoc(doc(db, "handles", q)); if (!hd.exists()) return note("Пользователь не найден", 3000); note(""); $("search").value = ""; openWith(hd.data().uid); }
+      catch (err) { note("Ошибка поиска: " + err.code); }
+    } }, h("div", { class: "avc" }, ico("search", 20)), h("div", { class: "t" }, h("b", {}, "@" + q), h("small", {}, "Найти человека по имени пользователя")));
+    box.append(row);
+  }
+  const c = current && cur();
+  if (c && q.length >= 2) {
+    const hits = curDocs.filter((d) => vis(c, d) && (d.data().text || "").toLowerCase().includes(q)).slice(-30).reverse();
+    if (hits.length) {
+      box.append(h("div", { class: "shead" }, "Сообщения в чате «" + nameOf(c) + "»"));
+      hits.forEach((d) => {
+        const m = d.data(), t = (m.text || "").replace(/\s+/g, " "), i = Math.max(0, t.toLowerCase().indexOf(q) - 20);
+        box.append(h("div", { class: "chat hit", onclick: () => {
+          const el = document.querySelector(`#msgs [data-id="${d.id}"]`);
+          if (el) { el.scrollIntoView({ block: "center", behavior: "smooth" }); el.classList.add("flash"); setTimeout(() => el.classList.remove("flash"), 1600); }
+        } }, h("div", { class: "t" }, h("b", {}, m.from === me.uid ? "Вы" : (users.get(m.from)?.name || "…"), h("small", { style: "float:right;font-weight:400" }, hhmm(ms(m.time)))),
+          h("small", {}, (i ? "…" : ""), ...hl(t.slice(i, i + 90), q)))));
+      });
+    }
+  }
 }
 function togglePin(id) {
   pins.has(id) ? pins.delete(id) : pins.add(id);
@@ -427,7 +477,9 @@ function settingsDialog(page = "privacy") {
       sel.onchange = () => { localStorage.setItem("sc.theme", sel.value); applyUi(); fill(); };
       const en = h("input", { type: "checkbox" }); en.checked = lsGet("sc.enter", "1") === "1";
       en.onchange = () => localStorage.setItem("sc.enter", en.checked ? "1" : "0");
-      return [h("div", { class: "sec" }, "Тема"), sel, h("div", { class: "sec" }, "Цвет интерфейса"), accRow, h("div", { class: "sec" }, "Фон чата"), wallRow,
+      const pt = h("input", { type: "checkbox" }); pt.checked = lsGet("sc.pat", "1") === "1";
+      pt.onchange = () => { localStorage.setItem("sc.pat", pt.checked ? "1" : "0"); applyUi(); };
+      return [h("div", { class: "sec" }, "Тема"), sel, h("div", { class: "sec" }, "Цвет интерфейса"), accRow, h("div", { class: "sec" }, "Фон чата"), wallRow, h("label", { class: "sw" }, pt, h("div", {}, "Узор на фоне", h("small", {}, "Сердечки, звёздочки и надписи"))),
         h("div", { class: "sec" }, "Размер интерфейса"), rng, lab,
         h("div", { class: "sec" }, "Отправка"), h("label", { class: "sw" }, en, h("div", {}, "Enter отправляет сообщение", h("small", {}, "Выключено: отправка по Ctrl+Enter, Enter переносит строку")))];
     }],
@@ -614,6 +666,29 @@ function joinGroup() {
 function linkify(t) {
   return t.split(/(https?:\/\/[^\s]+|@[A-Za-z0-9_]{3,20})/g).map((p, i) => i % 2 ? (p[0] === "@" ? h("span", { class: "men" }, p) : h("a", { href: p, target: "_blank", rel: "noopener" }, p)) : p);
 }
+let vAudio = null, vBtn = null;
+function voiceEl(m) {
+  const seed = [...(m.url || "x")].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7);
+  let r = seed; const rnd = () => ((r = (r * 1664525 + 1013904223) >>> 0) / 4294967296);
+  const N = 32, bars = [];
+  const wave = h("div", { class: "wave" });
+  for (let i = 0; i < N; i++) { const b = h("i", { style: `height:${4 + Math.round(rnd() * 20)}px` }); bars.push(b); wave.append(b); }
+  const fmt = (x) => `${Math.floor(x / 60)}:${String(Math.floor(x % 60)).padStart(2, "0")}`;
+  const time = h("small", { class: "mut" }, fmt(m.dur || 0));
+  const btn = h("button", { class: "vplay" }, ico("play", 18));
+  const paint = (f) => bars.forEach((b, i) => b.classList.toggle("on", i / N < f));
+  const stop = () => { btn.innerHTML = ""; btn.append(ico("play", 18)); };
+  btn.onclick = () => {
+    if (vAudio && vAudio.src === m.url && !vAudio.paused) { vAudio.pause(); stop(); return; }
+    if (vAudio) { vAudio.pause(); vBtn && vBtn(); }
+    const a = new Audio(m.url); vAudio = a; vBtn = () => { stop(); paint(0); time.textContent = fmt(m.dur || 0); };
+    a.ontimeupdate = () => { const d = a.duration && isFinite(a.duration) ? a.duration : (m.dur || 1); paint(a.currentTime / d); time.textContent = fmt(a.currentTime); };
+    a.onended = () => { vBtn(); };
+    a.play().then(() => { btn.innerHTML = ""; btn.append(ico("pause", 18)); }).catch(() => note("Не удалось воспроизвести"));
+  };
+  wave.onclick = (e) => { if (vAudio && vAudio.src === m.url && vAudio.duration) { const rc = wave.getBoundingClientRect(); vAudio.currentTime = vAudio.duration * (e.clientX - rc.left) / rc.width; } };
+  return h("div", { class: "voice" }, btn, h("div", { class: "vcol" }, wave, time));
+}
 const tick = (m) => m.status === "read" ? h("span", { class: "tk read" }, ico("check2", 15)) : m.status === "delivered" ? h("span", { class: "tk" }, ico("check2", 15)) : h("span", { class: "tk" }, ico(m.status === "pending" ? "clock" : "check", 14));
 
 function shownDocs() {
@@ -636,7 +711,7 @@ function renderMsgs() {
     if (m.reply && m.reply.text) el.append(h("div", { class: "quote" }, h("b", {}, m.reply.name || ""), h("div", {}, m.reply.text)));
     if (m.url) {
       if (m.kind === "image") el.append(h("img", { src: small(m.url, 700), onclick: () => zoom(m.url) }));
-      else if (m.kind === "voice") el.append(h("audio", { controls: "", preload: "none", src: m.url }), h("small", { class: "mut" }, m.dur ? ` ${Math.floor(m.dur / 60)}:${String(m.dur % 60).padStart(2, "0")}` : ""));
+      else if (m.kind === "voice") el.append(voiceEl(m));
       else el.append(h("a", { class: "file", href: m.url, target: "_blank", rel: "noopener" }, [ico("file", 16), " " + (m.fname || "Файл")]));
     }
     if (m.text) el.append(h("div", {}, linkify(m.text)));
@@ -832,7 +907,8 @@ $("emoji").onclick = (e) => {
 };
 
 /* ---------- голосовые ---------- */
-$("mic").onclick = async () => {
+let micDown = null;
+async function startRec() {
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     const mr = new MediaRecorder(stream), parts = [], t0 = Date.now();
@@ -841,7 +917,7 @@ $("mic").onclick = async () => {
     mr.onstop = async () => {
       stream.getTracks().forEach((t) => t.stop()); clearInterval(rec?.timer);
       $("recBar").classList.add("hidden"); $("inputs").classList.remove("hidden");
-      const dur = Math.round((Date.now() - t0) / 1000), cancelled = rec?.cancel; rec = null;
+      const dur = Math.round((Date.now() - t0) / 1000), cancelled = rec?.cancel; rec = null; micDown = null;
       if (cancelled || dur < 1) return;
       const blob = new Blob(parts, { type: mr.mimeType || "audio/webm" });
       note("Отправляю голосовое…", 60000);
@@ -850,10 +926,33 @@ $("mic").onclick = async () => {
     };
     mr.start();
     $("inputs").classList.add("hidden"); $("recBar").classList.remove("hidden");
-    const tick2 = () => { const s = Math.round((Date.now() - t0) / 1000); $("recTime").textContent = `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`; };
-    tick2(); rec.timer = setInterval(tick2, 500);
-  } catch (e) { note("Нет доступа к микрофону"); }
+    $("recHint").style.opacity = 1; $("recHint").style.transform = "";
+    const tick2 = () => { const s = Math.round((Date.now() - t0) / 100) / 10; const w = Math.floor(s); $("recTime").textContent = `${Math.floor(w / 60)}:${String(w % 60).padStart(2, "0")},${Math.floor((s - w) * 10)}`; };
+    tick2(); rec.timer = setInterval(tick2, 100);
+    if (!micDown) { $("recHint").textContent = "Нажмите ➤, чтобы отправить"; }
+  } catch (e) { micDown = null; note("Нет доступа к микрофону"); }
+}
+$("mic").onpointerdown = (e) => {
+  if (rec || micDown) return;
+  micDown = { x: e.clientX, t: Date.now() };
+  try { $("mic").setPointerCapture(e.pointerId); } catch (_) {}
+  $("recHint").textContent = "‹ Влево — отмена";
+  startRec();
 };
+$("mic").onpointermove = (e) => {
+  if (!micDown || !rec) return;
+  const dx = Math.min(0, e.clientX - micDown.x);
+  $("recHint").style.transform = `translateX(${dx / 2}px)`; $("recHint").style.opacity = String(Math.max(0.2, 1 + dx / 160));
+  if (dx < -110) { micDown = null; rec.cancel = true; rec.mr.stop(); }
+};
+$("mic").onpointerup = () => {
+  if (!micDown) return;
+  const held = Date.now() - micDown.t; micDown = null;
+  if (!rec) return;
+  if (held < 450) { $("recHint").textContent = "Нажмите ➤, чтобы отправить"; $("recHint").style.opacity = 1; $("recHint").style.transform = ""; }
+  else rec.mr.stop();
+};
+$("mic").onpointercancel = () => { micDown = null; };
 $("recX").onclick = () => { if (rec) { rec.cancel = true; rec.mr.stop(); } };
 $("recSend").onclick = () => rec && rec.mr.stop();
 

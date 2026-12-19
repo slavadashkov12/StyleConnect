@@ -72,7 +72,18 @@ textarea.f{resize:none}
 #bar,#blockBar,#editBar,#recBar{background:var(--panel)}
 #bar{display:flex;flex-direction:column}
 #inputs,#recBar{display:flex;gap:8px;padding:8px;align-items:flex-end}
-#recBar{align-items:center}#recBar .dot{color:var(--danger)}
+#recBar{align-items:center}#recBar .dot{color:var(--danger);animation:pulse 1s infinite}
+#recHint{margin-left:18px;color:var(--muted);font-size:14px;transition:opacity .1s}
+@keyframes pulse{50%{opacity:.25}}
+#mic{touch-action:none;user-select:none}
+.voice{display:flex;align-items:center;gap:10px;min-width:210px;padding:2px 0}
+.vplay{width:38px;height:38px;border-radius:50%;border:0;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;cursor:pointer;flex:none}
+.vcol{flex:1}.wave{display:flex;align-items:center;gap:2px;height:26px;cursor:pointer}
+.wave i{display:block;width:3px;border-radius:2px;background:var(--muted);opacity:.5}.wave i.on{background:var(--accent);opacity:1}
+.shead{padding:8px 14px 4px;font-size:13px;font-weight:600;color:var(--accent)}
+.avc{width:44px;height:44px;border-radius:50%;background:var(--input);display:flex;align-items:center;justify-content:center;flex:none}
+mark{background:none;color:var(--accent);font-weight:600}
+.m.flash{animation:flash 1.6s}@keyframes flash{0%,60%{outline:3px solid var(--accent)}100%{outline:3px solid transparent}}
 #editBar{display:flex;gap:10px;align-items:center;padding:6px 14px;border-bottom:1px solid var(--line);font-size:13px}
 #editBar div{flex:1;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}#editBar b{color:var(--accent)}
 #upd{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 12px;background:var(--accent);color:#fff;font-weight:600}
@@ -164,7 +175,7 @@ textarea.f{resize:none}
         <button class="round" id="mic" title="Голосовое сообщение" data-ic="mic"></button>
         <button class="round send" id="send" title="Отправить (Enter)" data-ic="send"></button>
       </div>
-      <div id="recBar" class="hidden"><button class="round" id="recX" title="Отмена" data-ic="close"></button><span class="dot">●</span><b id="recTime">0:00</b><span style="flex:1"></span><button class="round send" id="recSend" data-ic="send"></button></div>
+      <div id="recBar" class="hidden"><button class="round" id="recX" title="Отмена" data-ic="close"></button><span class="dot">●</span><b id="recTime">0:00,0</b><span id="recHint">‹ Влево — отмена</span><span style="flex:1"></span><button class="round send" id="recSend" data-ic="send"></button></div>
     </div>
   </section>
   <aside id="info" class="hidden"></aside>
