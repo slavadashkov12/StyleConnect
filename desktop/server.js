@@ -59,22 +59,32 @@ function createServer(ROOT, port, quitApp) {
         try { u = JSON.parse(body).url || ""; } catch (e) {}
         if (!u.startsWith("https://github.com/slavadashkov12/StyleConnect/releases/download/")) return json(res, 400, { error: "bad url" });
         if (upd.state === "downloading") return json(res, 200, upd);
-        upd.state = "downloading"; upd.pct = 0;
-        const file = path.join(os.tmpdir(), "StyleConnect-Update.exe");
+        upd.state = "downloading"; upd.pct = 0; upd.err = "";
+        const fail = (why) => { if (upd.state !== "error") { upd.state = "error"; upd.err = String(why || "неизвестная ошибка").slice(0, 200); } };
+        const file = path.join(os.tmpdir(), "StyleConnect-Update-" + Date.now() + ".exe");
         const get = (link, hops) => {
-          https.get(link, { headers: { "User-Agent": "StyleConnect" } }, (r) => {
-            if (r.statusCode >= 300 && r.statusCode < 400 && r.headers.location && hops < 5) { r.resume(); return get(r.headers.location, hops + 1); }
-            if (r.statusCode !== 200) { upd.state = "error"; return r.resume(); }
+          const rq = https.get(link, { headers: { "User-Agent": "StyleConnect-Updater", Accept: "application/octet-stream" } }, (r) => {
+            if (r.statusCode >= 300 && r.statusCode < 400 && r.headers.location && hops < 6) { r.resume(); return get(new URL(r.headers.location, link).toString(), hops + 1); }
+            if (r.statusCode !== 200) { r.resume(); return fail("сервер ответил " + r.statusCode); }
             const total = Number(r.headers["content-length"] || 0); let got = 0;
             const out = fs.createWriteStream(file);
+            out.on("error", (e) => fail("не удалось сохранить файл: " + e.code));
+            r.on("error", (e) => fail("обрыв загрузки: " + e.code));
             r.on("data", (d) => { got += d.length; if (total) upd.pct = Math.floor(got * 100 / total); });
             r.pipe(out);
             out.on("finish", () => {
+              if (total && got < total) return fail("файл скачан не полностью");
               upd.state = "installing"; upd.pct = 100;
-              try { spawn(file, ["/S", "--force-run"], { detached: true, stdio: "ignore" }).unref(); } catch (e) { upd.state = "error"; return; }
-              setTimeout(() => quitApp && quitApp(), 1500);
+              try {
+                const child = spawn(file, ["/S", "--force-run"], { detached: true, stdio: "ignore", windowsHide: false });
+                child.on("error", (e) => fail("не удалось запустить установщик: " + e.code));
+                child.unref();
+              } catch (e) { return fail("не удалось запустить установщик: " + e.code); }
+              setTimeout(() => { if (upd.state === "installing") quitApp && quitApp(); }, 2000);
             });
-          }).on("error", () => { upd.state = "error"; });
+          });
+          rq.setTimeout(30000, () => rq.destroy(new Error("таймаут")));
+          rq.on("error", (e) => fail("нет связи: " + (e.code || e.message)));
         };
         get(u, 0);
         json(res, 200, upd);

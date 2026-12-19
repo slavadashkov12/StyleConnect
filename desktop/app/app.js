@@ -116,18 +116,22 @@ let appVer = "", appNum = 0, updTimer = null, updAsked = false;
 async function doUpdate(url) {
   if (!appNum) return window.open(url);
   const btn = $("upd").querySelector("button"), set = (t) => { if (btn) { btn.textContent = t; btn.disabled = true; } };
+  const giveUp = (why) => {
+    note("Не удалось обновить автоматически (" + why + "). Скачайте установщик вручную", 12000);
+    if (btn) { btn.disabled = false; btn.textContent = "Скачать"; btn.onclick = () => window.open(url); }
+  };
   try {
     set("Загрузка…");
     const r = await fetch("/update/start", { method: "POST", body: JSON.stringify({ url }) });
-    if (!r.ok) throw 0;
+    if (!r.ok) return giveUp("ответ " + r.status + ", установлена старая версия приложения");
     for (;;) {
       await new Promise((x) => setTimeout(x, 600));
       const s = await (await fetch("/update/status")).json();
-      if (s.state === "error") throw 0;
+      if (s.state === "error") return giveUp(s.err || "ошибка");
       if (s.state === "installing") { set("Устанавливаю…"); note("Устанавливаю обновление, приложение перезапустится", 20000); return; }
       set("Загрузка " + s.pct + "%");
     }
-  } catch (e) { if (btn) { btn.disabled = false; btn.textContent = "Повторить"; } note("Не удалось обновить. Нажмите «Повторить»"); }
+  } catch (e) { giveUp("нет связи с приложением"); }
 }
 function showUpdate(url) {
   const box = $("upd"); box.innerHTML = "";
