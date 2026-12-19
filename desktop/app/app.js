@@ -212,7 +212,7 @@ function renderMe() {
 
 /* ---------- запуск ---------- */
 function start() {
-  show("app"); renderMe(); watchUser(me.uid);
+  show("app"); renderMe(); watchUser(me.uid); watchCalls();
   try { Notification.requestPermission(); } catch (e) {}
   stops.push(onSnapshot(query(collection(db, "chats"), where("members", "array-contains", me.uid)), (s) => {
     s.docs.forEach((d) => {
@@ -611,6 +611,8 @@ $("msgs").addEventListener("scroll", () => {
 
 function renderHead() {
   const c = cur(); if (!c) return;
+  const canCall = !c.group && c.other !== me.uid && !iBlocked(c.other) && !blockedMe(c.other);
+  $("callA").classList.toggle("hidden", !canCall); $("callV").classList.toggle("hidden", !canCall);
   const a = $("hav"); paint(a, nameOf(c), avatarOf(c));
   $("hname").textContent = nameOf(c);
   let sub = "";
@@ -1039,6 +1041,102 @@ $("mic").onpointerup = () => {
 $("mic").onpointercancel = () => { micDown = null; };
 $("recX").onclick = () => { if (rec) { rec.cancel = true; rec.mr.stop(); } };
 $("recSend").onclick = () => rec && rec.mr.stop();
+
+/* ---------- звонки ---------- */
+let call = null, ringEl = null;
+const callRef = (id) => doc(db, "calls", id);
+function callUi(name, video) {
+  const rv = h("video", { class: "rv", autoplay: "", playsinline: "" }), lv = h("video", { class: "lv", autoplay: "", playsinline: "", muted: "" });
+  lv.muted = true; if (!video) lv.classList.add("hidden");
+  const st = h("small", {}, ""), nm = h("b", {}, name);
+  const mute = h("button", { class: "cbtn", title: "Микрофон" }, ico("mic", 26));
+  const cam = video ? h("button", { class: "cbtn", title: "Камера" }, ico("video", 26)) : null;
+  const end = h("button", { class: "cbtn red", title: "Завершить" }, ico("phone", 30));
+  const el = h("div", { id: "callUi" }, rv, lv, h("div", { class: "info" }, nm, st), h("div", { class: "ctl" }, mute, cam, end));
+  document.body.append(el);
+  return { el, rv, lv, st, mute, cam, end };
+}
+function stopRing() { if (ringEl) { ringEl.remove(); ringEl = null; } try { ringAudio?.pause(); } catch (_) {} ringAudio = null; }
+let ringAudio = null;
+function beep(on) {
+  try { ringAudio?.pause(); } catch (_) {} ringAudio = null; if (!on) return;
+  const ctx = new (window.AudioContext || window.webkitAudioContext)(); let live = true;
+  const tick = () => { if (!live) return; const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = 480; g.gain.value = 0.08; o.connect(g); g.connect(ctx.destination); o.start(); o.stop(ctx.currentTime + 0.4); setTimeout(tick, 1600); };
+  tick(); ringAudio = { pause: () => { live = false; try { ctx.close(); } catch (_) {} } };
+}
+async function runCall(role, id, other, video, offer) {
+  const ref = callRef(id), ui = callUi(users.get(other)?.name || "…", video);
+  call = { id, role, other, video, ui, unsubs: [], t0: 0, ended: false };
+  const c = call; let answered = role === "callee";
+  const rtc = createRtc({ video,
+    onCandidate: (x) => addDoc(collection(ref, role === "caller" ? "callerCand" : "calleeCand"), { candidate: x.candidate, sdpMid: x.sdpMid || "", sdpMLineIndex: x.sdpMLineIndex ?? 0 }).catch(() => {}),
+    onRemote: (s) => { ui.rv.srcObject = s; ui.rv.play().catch(() => {}); },
+    onState: (s) => { if (s === "connected") { c.t0 = c.t0 || Date.now(); } if (s === "failed") finishCall("Связь прервана"); } });
+  c.rtc = rtc;
+  const timer = setInterval(() => { if (c.t0 && !c.ended) { const s = Math.floor((Date.now() - c.t0) / 1000); ui.st.textContent = Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0"); } }, 500); c.unsubs.push(() => clearInterval(timer));
+  let muted = false, camOn = true;
+  ui.mute.onclick = () => { muted = !muted; rtc.mute(muted); ui.mute.classList.toggle("on", muted); };
+  if (ui.cam) ui.cam.onclick = () => { camOn = !camOn; rtc.camera(camOn); ui.cam.classList.toggle("on", !camOn); };
+  ui.end.onclick = () => finishCall("", true);
+  let local;
+  try { local = await rtc.start(); } catch (e) { note("Нет доступа к микрофону или камере"); finishCall("", true); return; }
+  if (video) ui.lv.srcObject = local;
+  c.unsubs.push(onSnapshot(callRef(id), (s) => {
+    const d = s.data(); if (!d) return;
+    if (role === "caller" && d.answer && !answered) { answered = true; ui.st.textContent = "Соединение…"; rtc.setAnswer(d.answer); }
+    if (d.state === "ended" || d.state === "declined") finishCall(d.state === "declined" ? "Звонок отклонён" : "");
+  }));
+  c.unsubs.push(onSnapshot(collection(ref, role === "caller" ? "calleeCand" : "callerCand"), (s) =>
+    s.docChanges().forEach((ch) => ch.type === "added" && rtc.addCand(ch.doc.data()))));
+  if (role === "caller") {
+    ui.st.textContent = "Вызов…";
+    const off = await rtc.offer();
+    await setDoc(ref, { caller: me.uid, callee: other, video, state: "ringing", offer: off, created: serverTimestamp() });
+    const ch = chats.get(chatIdOf(me.uid, other)); if (ch) pushNotify(ch, { text: video ? "📹 Входящий видеозвонок" : "📞 Входящий звонок" });
+    const to = setTimeout(() => { if (!c.t0) { updateDoc(ref, { state: "ended", missed: true }).catch(() => {}); finishCall("Нет ответа"); } }, 45000);
+    c.unsubs.push(() => clearTimeout(to));
+  } else {
+    ui.st.textContent = "Соединение…";
+    const ans = await rtc.answer(offer);
+    await updateDoc(ref, { answer: ans, state: "active" });
+  }
+}
+async function finishCall(msg, byMe) {
+  const c = call; if (!c || c.ended) return; c.ended = true;
+  if (byMe) updateDoc(callRef(c.id), { state: "ended" }).catch(() => {});
+  const dur = c.t0 ? Math.round((Date.now() - c.t0) / 1000) : 0;
+  c.unsubs.forEach((f) => { try { f(); } catch (_) {} }); c.rtc?.close();
+  if (msg) note(msg, 3000);
+  if (c.role === "caller") {
+    const ch = chats.get(chatIdOf(me.uid, c.other));
+    const txt = dur ? (c.video ? "📹 Видеозвонок, " : "📞 Звонок, ") + Math.floor(dur / 60) + ":" + String(dur % 60).padStart(2, "0") : "📞 Пропущенный звонок";
+    if (ch) post({ text: txt }, ch).catch(() => {});
+  }
+  setTimeout(() => { c.ui.el.remove(); }, msg ? 700 : 0); call = null;
+}
+function placeCall(video) {
+  const c = cur(); if (!c || c.group || c.other === me.uid || call) return;
+  runCall("caller", doc(collection(db, "calls")).id, c.other, video);
+}
+$("callA").onclick = () => placeCall(false);
+$("callV").onclick = () => placeCall(true);
+function watchCalls() {
+  stops.push(onSnapshot(query(collection(db, "calls"), where("callee", "==", me.uid), where("state", "==", "ringing")), (s) => {
+    s.docChanges().forEach((ch) => {
+      const d = ch.doc.data();
+      if (ch.type === "removed") { if (ringEl?.dataset.id === ch.doc.id) { stopRing(); beep(false); } return; }
+      if (ch.type !== "added" || call || ringEl || !d.created || Date.now() - ms(d.created) > 60000) return;
+      watchUser(d.caller);
+      beep(true);
+      ringEl = h("div", { class: "veil", "data-id": ch.doc.id }, h("div", { class: "card", style: "text-align:center" },
+        h("h3", {}, users.get(d.caller)?.name || "Входящий звонок"), h("div", { class: "mut" }, d.video ? "Видеозвонок" : "Голосовой звонок"),
+        h("div", { class: "btns", style: "justify-content:center;gap:18px;margin-top:14px" },
+          h("button", { class: "cbtn red", onclick: () => { stopRing(); beep(false); updateDoc(ch.doc.ref, { state: "declined" }).catch(() => {}); } }, ico("phone", 28)),
+          h("button", { class: "cbtn green", onclick: () => { stopRing(); beep(false); runCall("callee", ch.doc.id, d.caller, !!d.video, d.offer); } }, ico(d.video ? "video" : "phone", 28)))));
+      document.body.append(ringEl);
+    });
+  }));
+}
 
 /* ---------- профиль / информация ---------- */
 function closeInfo() { $("info").classList.add("hidden"); $("app").classList.remove("withInfo"); }

@@ -162,6 +162,19 @@ class MainActivity : ComponentActivity() {
     private var recStart = 0L
     private var recording by mutableStateOf(false)
     private val askMic = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    private val askCam = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
+    private var afterPerms: (() -> Unit)? = null
+    private val askCall = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { r ->
+        val go = afterPerms; afterPerms = null
+        if (r[android.Manifest.permission.RECORD_AUDIO] == true) go?.invoke()
+        else android.widget.Toast.makeText(this, "Разрешите микрофон для звонков", android.widget.Toast.LENGTH_LONG).show()
+    }
+    private fun withCallPerms(video: Boolean, go: () -> Unit) {
+        val need = ArrayList<String>()
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) need.add(android.Manifest.permission.RECORD_AUDIO)
+        if (video && checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) need.add(android.Manifest.permission.CAMERA)
+        if (need.isEmpty()) go() else { afterPerms = go; askCall.launch(need.toTypedArray()) }
+    }
     private var player: MediaPlayer? = null
     private var playingUrl by mutableStateOf<String?>(null)
     private var recFile: File? = null
@@ -201,6 +214,16 @@ class MainActivity : ComponentActivity() {
             }) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     if (locked) { PinScreen(); return@Surface }
+                    LaunchedEffect(Repo.step) { if (Repo.step == Step.READY) Calls.listen() }
+                    LaunchedEffect(Calls.active) {
+                        val am = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
+                        am.mode = if (Calls.active != null) android.media.AudioManager.MODE_IN_COMMUNICATION else android.media.AudioManager.MODE_NORMAL
+                        @Suppress("DEPRECATION") run { am.isSpeakerphoneOn = Calls.active?.video == true }
+                    }
+                    val liveCall = Calls.active
+                    val ringing = Calls.incoming
+                    if (liveCall != null) { CallScreen(liveCall); return@Surface }
+                    if (ringing != null) { IncomingCallScreen(ringing) { withCallPerms(ringing.video) { Calls.accept(ringing) } }; return@Surface }
                     val chat = open
                     LaunchedEffect(chat, Repo.step) { if (chat != null && Repo.step == Step.READY) Repo.watch(chat) }
                     LaunchedEffect(inForeground, Repo.step) {
@@ -1446,6 +1469,10 @@ class MainActivity : ComponentActivity() {
                     }
                 }
                 }
+                if (person != null && other != myId && !person.group && !iBlocked && !blockedMe) {
+                    TextButton(onClick = { withCallPerms(false) { Calls.place(other, false) } }) { Ico("phone", 22.dp, colors.primary) }
+                    TextButton(onClick = { withCallPerms(true) { Calls.place(other, true) } }) { Ico("video", 24.dp, colors.primary) }
+                }
                 if (person != null && other != myId && !person.group) TextButton(onClick = { Repo.block(other, !iBlocked) }) {
                     if (iBlocked) Text("Разблок.") else Ico("block", 22.dp, colors.error)
                 }
@@ -1584,7 +1611,8 @@ class MainActivity : ComponentActivity() {
                     val canRecord = person != null && draft.isBlank() && editing == null && !iBlocked && !blockedMe
                     val active = ready || canRecord || recording
                     if (canRecord) TextButton(onClick = {
-                        circleCam.launch(Intent(android.provider.MediaStore.ACTION_VIDEO_CAPTURE)
+                        if (checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) askCam.launch(android.Manifest.permission.CAMERA)
+                        else circleCam.launch(Intent(android.provider.MediaStore.ACTION_VIDEO_CAPTURE)
                             .putExtra(android.provider.MediaStore.EXTRA_DURATION_LIMIT, 30)
                             .putExtra(android.provider.MediaStore.EXTRA_VIDEO_QUALITY, 0))
                     }) { Ico("camera", 24.dp, colors.onSurfaceVariant) }

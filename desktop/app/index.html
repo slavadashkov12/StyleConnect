@@ -78,6 +78,14 @@ textarea.f{resize:none}
 #mic{touch-action:none;user-select:none}
 #folders{display:flex;gap:6px;padding:6px 12px 0;overflow-x:auto}
 .fchip{border:0;border-radius:16px;padding:5px 12px;background:var(--input);color:var(--muted);font:inherit;font-size:13px;cursor:pointer;white-space:nowrap}.fchip.on{background:var(--accent);color:#fff}
+#callUi{position:fixed;inset:0;z-index:60;background:#101820;display:flex;flex-direction:column;align-items:center;color:#fff}
+#callUi .rv{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+#callUi .lv{position:absolute;right:16px;top:16px;width:160px;height:120px;object-fit:cover;border-radius:12px;transform:scaleX(-1);background:#222;z-index:2}
+#callUi .info{position:relative;z-index:2;margin-top:70px;text-align:center;text-shadow:0 1px 6px #0008}#callUi .info b{font-size:26px;display:block}
+#callUi .ctl{position:absolute;bottom:40px;display:flex;gap:22px;z-index:2}
+.cbtn{width:60px;height:60px;border-radius:50%;border:0;background:#fff3;color:#fff;cursor:pointer;display:flex;align-items:center;justify-content:center}
+.cbtn.on{background:#fff;color:#000}.cbtn.red{background:#e53935;width:70px;height:70px}.cbtn.red .ic{transform:rotate(135deg)}.cbtn.green{background:#2eb85c;width:70px;height:70px}
+.hidden{display:none!important}
 .poll{min-width:220px}.poll .mut{display:block;margin-bottom:6px}
 .opt{position:relative;display:flex;justify-content:space-between;width:100%;margin:3px 0;padding:8px 10px;border:0;border-radius:10px;background:color-mix(in srgb,var(--accent) 10%,transparent);color:var(--text);font:inherit;text-align:left;cursor:pointer;overflow:hidden}
 .opt .fill{position:absolute;left:0;top:0;bottom:0;background:color-mix(in srgb,var(--accent) 28%,transparent);transition:width .3s}
@@ -166,7 +174,7 @@ mark{background:none;color:var(--accent);font-weight:600}
   </aside>
   <section id="main">
     <div id="empty">Выберите чат</div>
-    <div id="head" class="hidden"><button id="back" data-ic="back" data-s="24"></button><div id="headInfo"><div class="av" id="hav" style="width:40px;height:40px"></div><div><b id="hname"></b><small id="hsub"></small></div></div><button class="round" id="hmenu" title="Меню чата" data-ic="more"></button></div>
+    <div id="head" class="hidden"><button id="back" data-ic="back" data-s="24"></button><div id="headInfo"><div class="av" id="hav" style="width:40px;height:40px"></div><div><b id="hname"></b><small id="hsub"></small></div></div><button class="round hidden" id="callA" title="Позвонить" data-ic="phone"></button><button class="round hidden" id="callV" title="Видеозвонок" data-ic="video"></button><button class="round" id="hmenu" title="Меню чата" data-ic="more"></button></div>
     <div id="sbar" class="hidden"><input id="sq" placeholder="Поиск по сообщениям"><button class="round" id="sx" title="Закрыть" data-ic="close"></button></div>
     <div id="pinbar" class="hidden"></div>
     <div id="msgs" class="hidden"></div>
@@ -191,6 +199,7 @@ mark{background:none;color:var(--accent);font-weight:600}
 </div>
 <div id="zoom" class="hidden"><button class="round" id="zoomX" data-ic="close"></button><img alt=""></div>
 <script src="icons.js"></script>
+<script src="rtc.js"></script>
 <script type="module" src="app.js"></script>
 </body>
 </html>
