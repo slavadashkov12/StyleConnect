@@ -24,7 +24,7 @@ enum class Step { LOADING, SIGNED_OUT, PROFILE, READY }
 data class Person(val uid: String, val name: String, val handle: String, val key: String, val keyChanged: Boolean, val bio: String = "",
     val seen: Long = 0L, val blocked: List<String> = emptyList(),
     val avatar: String = "", val group: Boolean = false,
-    val members: List<String> = emptyList(), val admins: List<String> = emptyList(), val hid: Boolean = false, val bday: String = "")
+    val members: List<String> = emptyList(), val admins: List<String> = emptyList(), val hid: Boolean = false, val bday: String = "", val channel: Boolean = false)
 
 /** status: pending, sent, delivered or read */
 data class Message(val id: String, val text: String, val mine: Boolean, val time: Long, val status: String,
@@ -196,7 +196,7 @@ object Repo {
                 groupIds.add(gid)
                 (g.get("pin") as? Map<*, *>)?.let { pinned[gid] = Pair(it["id"] as? String ?: "", it["text"] as? String ?: "") } ?: pinned.remove(gid)
                 g.getString("inv")?.let { invites[gid] = it }
-                people[gid] = Person(gid, g.getString("name").orEmpty(), "", "", false, "", 0L, emptyList(), "", true, members, admins)
+                people[gid] = Person(gid, g.getString("name").orEmpty(), "", "", false, "", 0L, emptyList(), "", true, members, admins, channel = g.getBoolean("ch") == true)
                 members.forEach { peek(it) }
                 if (!groupListeners.containsKey(gid))
                     groupListeners[gid] = msgs(gid).orderBy("time").limitToLast(100)
@@ -257,12 +257,12 @@ object Repo {
         }
     }
 
-    fun createGroup(name: String, others: List<String>, done: (String) -> Unit) {
+    fun createGroup(name: String, others: List<String>, channel: Boolean = false, done: (String) -> Unit) {
         val uid = me?.uid ?: return
         if (name.isBlank()) { info = "Введите название группы"; return }
         val ref = db.collection("groups").document()
         ref.set(mapOf("name" to name.trim().take(60), "owner" to uid, "admins" to listOf(uid),
-            "members" to (listOf(uid) + others).distinct(), "created" to FieldValue.serverTimestamp()))
+            "members" to (listOf(uid) + others).distinct(), "created" to FieldValue.serverTimestamp(), "ch" to channel))
             .addOnSuccessListener { done(ref.id) }
             .addOnFailureListener { fail(it) }
     }

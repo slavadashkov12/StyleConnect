@@ -227,7 +227,7 @@ function start() {
     [...chats.values()].filter((c) => c.group && !ids.has(c.id)).forEach((c) => { c.pv && c.pv(); chats.delete(c.id); if (current === c.id) closeChat(); });
     s.docs.forEach((d) => {
       const g = d.data();
-      upsert(d.id, { group: true, pin: g.pin || null, inv: g.inv || "", name: g.name, members: g.members, admins: g.admins || [], owner: g.owner, order: Math.max(ms(g.created), chats.get(d.id)?.order || 0), path: `groups/${d.id}/messages` });
+      upsert(d.id, { group: true, channel: !!g.ch, pin: g.pin || null, inv: g.inv || "", name: g.name, members: g.members, admins: g.admins || [], owner: g.owner, order: Math.max(ms(g.created), chats.get(d.id)?.order || 0), path: `groups/${d.id}/messages` });
       g.members.forEach(watchUser);
     });
     renderList(); renderHead(); renderBar();
@@ -323,9 +323,17 @@ function preview(m) {
   return m.text || "";
 }
 
+let folder = 0;
+const folderOk = (c) => folder === 1 ? !c.group : folder === 2 ? c.group && !c.channel : folder === 3 ? !!c.channel : folder === 4 ? c.unread > 0 : true;
+function renderFolders() {
+  const box = $("folders"); box.innerHTML = "";
+  ["Все", "Личные", "Группы", "Каналы", "Новые"].forEach((t, i) => box.append(h("button", { class: "fchip" + (folder === i ? " on" : ""), onclick: () => { folder = i; renderFolders(); renderList(); } }, t)));
+}
 function renderList() {
+  if (!$("folders").children.length) renderFolders();
   const q = $("search").value.trim().toLowerCase().replace(/^@/, "");
   const list = [...chats.values()]
+    .filter((c) => q || folderOk(c))
     .filter((c) => !q || nameOf(c).toLowerCase().includes(q) || users.get(c.other)?.handle?.includes(q))
     .sort((a, b) => (pins.has(b.id) - pins.has(a.id)) || (b.order - a.order));
   const box = $("list"); box.innerHTML = "";
@@ -335,7 +343,7 @@ function renderList() {
   list.forEach((c) => {
     const sub = isTyping(c) ? h("small", { class: "typing" }, "печатает…")
       : h("small", {}, c.last ? (c.last.from === me.uid ? "Вы: " : (c.group ? (users.get(c.last.from)?.name || "") + ": " : "")) + preview(c.last)
-        : (c.group ? c.members.length + " участников" : "@" + (users.get(c.other)?.handle || "")));
+        : (c.group ? c.members.length + (c.channel ? " подписчиков" : " участников") : "@" + (users.get(c.other)?.handle || "")));
     const row = h("div", { class: "chat" + (current === c.id ? " on" : ""), onclick: () => openChat(c.id),
       oncontextmenu: (e) => { e.preventDefault(); menuAt(e, [[pins.has(c.id) ? "Открепить" : "Закрепить", () => togglePin(c.id)]]); } },
       av(nameOf(c), avatarOf(c)),
@@ -502,8 +510,9 @@ function settingsDialog(page = "privacy") {
 function newGroup() {
   const name = h("input", { class: "f", placeholder: "Название группы", maxlength: "60" });
   const who = h("textarea", { class: "f", placeholder: "@имена участников через запятую", rows: "3" });
+  const chk = h("input", { type: "checkbox" });
   const err = h("div", { class: "err" });
-  modal("Новая группа", h("div", { class: "col" }, name, who, err), [
+  modal("Новая группа или канал", h("div", { class: "col" }, name, h("label", { class: "sw" }, chk, h("div", {}, "Канал", h("small", {}, "Писать смогут только админы"))), who, err), [
     ["Отмена", closeModal],
     ["Создать", async () => {
       const n = name.value.trim(); if (!n) return (err.textContent = "Введите название");
@@ -513,7 +522,7 @@ function newGroup() {
         if (hd?.exists()) ids.push(hd.data().uid); else return (err.textContent = "Не найден @" + x);
       }
       try {
-        const ref = await addDoc(collection(db, "groups"), { name: n.slice(0, 60), owner: me.uid, admins: [me.uid], members: [...new Set(ids)], created: serverTimestamp() });
+        const ref = await addDoc(collection(db, "groups"), { name: n.slice(0, 60), owner: me.uid, admins: [me.uid], members: [...new Set(ids)], created: serverTimestamp(), ch: chk.checked });
         pendingOpen = ref.id; closeModal();
       } catch (e) { err.textContent = "Не удалось создать: " + e.code; }
     }, true]]);
@@ -602,7 +611,7 @@ function renderHead() {
   const a = $("hav"); paint(a, nameOf(c), avatarOf(c));
   $("hname").textContent = nameOf(c);
   let sub = "";
-  if (c.group) sub = c.members.length + " участников";
+  if (c.group) sub = c.members.length + (c.channel ? " подписчиков" : " участников");
   else if (c.other === me.uid) sub = "Ваши заметки";
   else if (isTyping(c)) sub = "печатает…";
   else {
@@ -618,9 +627,11 @@ function renderBar() {
   const c = cur(); if (!c) return;
   const mine = !c.group && c.other !== me.uid && iBlocked(c.other);
   const theirs = !c.group && c.other !== me.uid && blockedMe(c.other);
-  $("bar").classList.toggle("hidden", mine || theirs);
-  $("blockBar").classList.toggle("hidden", !(mine || theirs));
+  const ro = !!c.channel && !c.admins?.includes(me.uid);
+  $("bar").classList.toggle("hidden", mine || theirs || ro);
+  $("blockBar").classList.toggle("hidden", !(mine || theirs || ro));
   $("blockBar").innerHTML = "";
+  if (ro) { $("blockBar").append("Писать в канал могут только админы"); return; }
   if (mine) $("blockBar").append("Вы заблокировали этого пользователя ", h("button", { class: "btn ghost", onclick: () => block(c.other, false) }, "Разблокировать"));
   else if (theirs) $("blockBar").append("Пользователь ограничил получение сообщений");
 }

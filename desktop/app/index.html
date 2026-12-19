@@ -76,6 +76,8 @@ textarea.f{resize:none}
 #recHint{margin-left:18px;color:var(--muted);font-size:14px;transition:opacity .1s}
 @keyframes pulse{50%{opacity:.25}}
 #mic{touch-action:none;user-select:none}
+#folders{display:flex;gap:6px;padding:6px 12px 0;overflow-x:auto}
+.fchip{border:0;border-radius:16px;padding:5px 12px;background:var(--input);color:var(--muted);font:inherit;font-size:13px;cursor:pointer;white-space:nowrap}.fchip.on{background:var(--accent);color:#fff}
 .poll{min-width:220px}.poll .mut{display:block;margin-bottom:6px}
 .opt{position:relative;display:flex;justify-content:space-between;width:100%;margin:3px 0;padding:8px 10px;border:0;border-radius:10px;background:color-mix(in srgb,var(--accent) 10%,transparent);color:var(--text);font:inherit;text-align:left;cursor:pointer;overflow:hidden}
 .opt .fill{position:absolute;left:0;top:0;bottom:0;background:color-mix(in srgb,var(--accent) 28%,transparent);transition:width .3s}
@@ -156,6 +158,7 @@ mark{background:none;color:var(--accent);font-weight:600}
 <div id="app" class="hidden">
   <aside id="side">
     <header><button class="round" id="menuBtn" title="Меню" data-ic="menu"></button><div id="me"></div></header>
+    <div id="folders"></div>
     <input id="search" placeholder="Поиск. Чтобы найти человека — @имя и Enter">
     <div id="upd" class="hidden"></div>
     <div id="note"></div>

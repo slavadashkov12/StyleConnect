@@ -1140,6 +1140,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Chats() {
         var search by remember { mutableStateOf("") }
+        var folder by remember { mutableIntStateOf(0) }
         var creating by remember { mutableStateOf(false) }
         var joining by remember { mutableStateOf(false) }
         var joinText by remember { mutableStateOf("") }
@@ -1149,6 +1150,13 @@ class MainActivity : ComponentActivity() {
         val q = search.trim().lowercase().removePrefix("@")
         val list = Repo.people.values
             .filter { p -> q.isEmpty() || p.name.lowercase().contains(q) || p.handle.contains(q) }
+            .filter { p -> q.isNotEmpty() || when (folder) {
+                1 -> !p.group
+                2 -> p.group && !p.channel
+                3 -> p.channel
+                4 -> (if (p.group) Repo.groupUnread(p.uid) else Repo.messages[p.uid].orEmpty().count { !it.mine && it.status != "read" }) > 0
+                else -> true
+            } }
             .sortedWith(compareByDescending<Person> { it.uid in Repo.pins }
                 .thenByDescending { Repo.messages[it.uid]?.lastOrNull()?.time ?: 0L })
         val hits = if (q.length < 2) emptyList() else Repo.people.values.flatMap { p ->
@@ -1177,6 +1185,14 @@ class MainActivity : ComponentActivity() {
                 if (search.isNotBlank()) TextButton(onClick = {
                     Repo.find(search) { search = ""; open = it }
                 }) { Text("Найти") }
+            }
+            Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(bottom = 6.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("Все", "Личные", "Группы", "Каналы", "Новые").forEachIndexed { i, t ->
+                    Text(t, Modifier.clip(CircleShape).background(if (folder == i) colors.primary else colors.surfaceVariant)
+                        .clickable { folder = i }.padding(horizontal = 14.dp, vertical = 6.dp),
+                        color = if (folder == i) colors.onPrimary else colors.onSurfaceVariant, fontSize = 14.sp)
+                }
             }
             if (Repo.info.isNotEmpty()) Text(Repo.info, Modifier.padding(horizontal = 16.dp), color = colors.onSurfaceVariant)
             if (q.isEmpty() && list.all { it.uid == me.uid }) Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
@@ -1211,7 +1227,7 @@ class MainActivity : ComponentActivity() {
                             }
                             Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text(last?.let { (if (p.group) (if (it.mine) "Вы" else Repo.person(it.from)?.name.orEmpty()) + ": " else "") + preview(it) }
-                                    ?: (if (p.group) "Группа" else "@" + p.handle), Modifier.weight(1f), fontSize = 15.sp, maxLines = 1,
+                                    ?: (if (p.channel) "Канал" else if (p.group) "Группа" else "@" + p.handle), Modifier.weight(1f), fontSize = 15.sp, maxLines = 1,
                                     overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant)
                                 if (p.group && Repo.groupMentions(p.uid) > 0) Text("@", color = colors.onPrimary, fontSize = 12.sp,
                                     modifier = Modifier.padding(end = 4.dp).background(colors.primary, CircleShape)
@@ -1293,14 +1309,20 @@ class MainActivity : ComponentActivity() {
         if (creating) {
             var title by remember { mutableStateOf("") }
             var chosen by remember { mutableStateOf(setOf<String>()) }
+            var isChannel by remember { mutableStateOf(false) }
             AlertDialog(
                 onDismissRequest = { creating = false },
-                title = { Text("Новая группа") },
+                title = { Text(if (isChannel) "Новый канал" else "Новая группа") },
                 text = {
                     Column {
                         Field(title, { title = it.take(60) }, "Название")
-                        Spacer(Modifier.height(8.dp))
-                        Text("Участники", color = colors.onSurfaceVariant)
+                        Row(Modifier.fillMaxWidth().clickable { isChannel = !isChannel }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = isChannel, onCheckedChange = null)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Канал (пишут только админы)")
+                        }
+                        Spacer(Modifier.height(4.dp))
+                        Text(if (isChannel) "Подписчики" else "Участники", color = colors.onSurfaceVariant)
                         LazyColumn(Modifier.heightIn(max = 240.dp)) {
                             items(Repo.people.values.filter { !it.group && it.uid != me.uid }.toList(), key = { it.uid }) { p ->
                                 Row(Modifier.fillMaxWidth().clickable {
@@ -1316,7 +1338,7 @@ class MainActivity : ComponentActivity() {
                 },
                 confirmButton = {
                     TextButton(enabled = title.isNotBlank(), onClick = {
-                        Repo.createGroup(title, chosen.toList()) { open = it }
+                        Repo.createGroup(title, chosen.toList(), isChannel) { open = it }
                         creating = false
                     }) { Text("Создать") }
                 },
@@ -1411,7 +1433,7 @@ class MainActivity : ComponentActivity() {
                     if (person != null) {
                         val typingNow = now - (Repo.typing[other] ?: 0L) < 5000
                         val status = when {
-                            person.group -> person.members.size.toString() + " участников"
+                            person.group -> person.members.size.toString() + (if (person.channel) " подписчиков" else " участников")
                             other == myId -> "Ваши заметки"
                             typingNow -> "печатает…"
                             person.hid -> "был(а) недавно"
@@ -1545,7 +1567,10 @@ class MainActivity : ComponentActivity() {
                     }) { Ico("close", 20.dp) }
                 }
             }
-            Surface(color = colors.surface) {
+            val readOnly = person?.channel == true && myId != null && !person.admins.contains(myId)
+            if (readOnly) Text("Писать в канал могут только админы", Modifier.fillMaxWidth().background(colors.surface)
+                .navigationBarsPadding().padding(16.dp), textAlign = TextAlign.Center, color = colors.onSurfaceVariant)
+            else Surface(color = colors.surface) {
                 Row(Modifier.fillMaxWidth().then(if (emojiPanel) Modifier else Modifier.navigationBarsPadding()).padding(8.dp),
                     verticalAlignment = Alignment.Bottom) {
                     if (recording) RecBar(Modifier.weight(1f).align(Alignment.CenterVertically)) else {
@@ -1604,7 +1629,7 @@ class MainActivity : ComponentActivity() {
                     }
                 }
             }
-            if (emojiPanel) Surface(color = colors.surface) {
+            if (emojiPanel && !readOnly) Surface(color = colors.surface) {
                 Column(Modifier.navigationBarsPadding()) {
                 Row(Modifier.fillMaxWidth()) {
                     TextButton(onClick = { stickerTab = false }, Modifier.weight(1f)) {
