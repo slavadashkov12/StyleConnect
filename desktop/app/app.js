@@ -217,7 +217,10 @@ function start() {
   stops.push(onSnapshot(query(collection(db, "chats"), where("members", "array-contains", me.uid)), (s) => {
     s.docs.forEach((d) => {
       const x = d.data(), other = x.members.find((m) => m !== me.uid) || me.uid;
-      upsert(d.id, { group: false, other, pin: x.pin || null, typing: x.typing || {}, order: Math.max(ms(x.updated), chats.get(d.id)?.order || 0), path: `chats/${d.id}/messages` });
+      const prev = chats.get(d.id), tv = x.typing?.[other] || 0;
+      const typAt = tv && prev && tv !== (prev.typing?.[other] || 0) ? Date.now() : (prev?.typAt || 0);
+      if (typAt && typAt !== prev?.typAt) setTimeout(() => { renderList(); if (current === d.id) renderHead(); }, 5200);
+      upsert(d.id, { group: false, other, typAt, pin: x.pin || null, typing: x.typing || {}, order: Math.max(ms(x.updated), chats.get(d.id)?.order || 0), path: `chats/${d.id}/messages` });
       watchUser(other);
     });
     renderList(); renderHead();
@@ -312,7 +315,7 @@ const fmtSeen = (u) => {
   return seen && Date.now() - seen < 120000 ? "в сети" : seen ? "был(а) " + new Date(seen).toLocaleString("ru", { hour: "2-digit", minute: "2-digit", day: "numeric", month: "short" }) : "";
 };
 const mentionsMe = (t) => !!t && new RegExp("(^|[^A-Za-z0-9_])@" + (me.handle || "").replace(/[^A-Za-z0-9_]/g, "") + "(?![A-Za-z0-9_])", "i").test(t);
-const isTyping = (c) => !c.group && c.other !== me.uid && Date.now() - (c.typing?.[c.other] || 0) < 5000;
+const isTyping = (c) => !c.group && c.other !== me.uid && Date.now() - (c.typAt || 0) < 5000;
 function preview(m) {
   if (!m) return "";
   if (m.kind === "image") return "Фото" + (m.text ? " · " + m.text : "");
