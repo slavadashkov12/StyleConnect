@@ -72,15 +72,23 @@ function createServer(ROOT, port, quitApp) {
             r.on("error", (e) => fail("обрыв загрузки: " + e.code));
             r.on("data", (d) => { got += d.length; if (total) upd.pct = Math.floor(got * 100 / total); });
             r.pipe(out);
-            out.on("finish", () => {
+            out.on("close", () => {
+              if (upd.state === "error") return;
               if (total && got < total) return fail("файл скачан не полностью");
               upd.state = "installing"; upd.pct = 100;
-              try {
-                const child = spawn(file, ["/S", "--force-run"], { detached: true, stdio: "ignore", windowsHide: false });
-                child.on("error", (e) => fail("не удалось запустить установщик: " + e.code));
-                child.unref();
-              } catch (e) { return fail("не удалось запустить установщик: " + e.code); }
-              setTimeout(() => { if (upd.state === "installing") quitApp && quitApp(); }, 2000);
+              // Windows (антивирус) может ещё секунду держать файл занятым: пробуем запустить несколько раз
+              const tryRun = (left) => {
+                let child;
+                try { child = spawn(file, ["/S", "--force-run"], { detached: true, stdio: "ignore" }); }
+                catch (e) { return retry(e, left); }
+                child.once("error", (e) => retry(e, left));
+                child.once("spawn", () => { child.unref(); setTimeout(() => quitApp && quitApp(), 1500); });
+              };
+              const retry = (e, left) => {
+                if (left > 0 && (e.code === "EBUSY" || e.code === "EPERM" || e.code === "EACCES")) return setTimeout(() => tryRun(left - 1), 1500);
+                fail("не удалось запустить установщик: " + e.code);
+              };
+              setTimeout(() => tryRun(12), 800);
             });
           });
           rq.setTimeout(30000, () => rq.destroy(new Error("таймаут")));

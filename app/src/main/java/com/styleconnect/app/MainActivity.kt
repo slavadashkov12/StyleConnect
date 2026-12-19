@@ -2,6 +2,7 @@ package com.styleconnect.app
 
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.border
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.compositeOver
@@ -1321,7 +1322,7 @@ class MainActivity : ComponentActivity() {
                         val shownDx by androidx.compose.animation.core.animateFloatAsState(swipe.floatValue,
                             if (dragging) androidx.compose.animation.core.snap() else androidx.compose.animation.core.spring(), label = "swipe")
                         Box(Modifier.fillMaxWidth().pointerInput(m.id) {
-                            androidx.compose.foundation.gestures.detectHorizontalDragGestures(
+                            detectHorizontalDragGestures(
                                 onDragStart = { dragging = true },
                                 onDragEnd = {
                                     dragging = false
@@ -1332,8 +1333,7 @@ class MainActivity : ComponentActivity() {
                                     swipe.floatValue = 0f
                                 },
                                 onDragCancel = { dragging = false; swipe.floatValue = 0f }
-                            ) { change, amount ->
-                                change.consume()
+                            ) { _, amount ->
                                 swipe.floatValue = (swipe.floatValue + amount).coerceIn(-thr * 1.4f, 0f)
                             }
                         }) {
