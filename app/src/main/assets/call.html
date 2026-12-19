@@ -7,9 +7,9 @@
 <script>
 let rtc = null, wantVideo = false;
 const send = (fn, v) => { try { Android[fn](typeof v === "string" ? v : JSON.stringify(v)); } catch (e) {} };
-function make(video) {
+function make(video, ice) {
   wantVideo = video;
-  rtc = createRtc({ video,
+  rtc = createRtc({ video, ice: ice || undefined,
     onCandidate: (c) => send("onCand", c),
     onRemote: (s) => { const r = document.getElementById("r"); r.srcObject = s; r.play().catch(() => {}); },
     onState: (s) => send("onState", s) });
@@ -22,8 +22,8 @@ async function media() {
   } catch (e) { send("onState", "nomedia"); return false; }
 }
 window.Call = {
-  async caller(video) { make(video); if (!(await media())) return; send("onOffer", await rtc.offer()); },
-  async callee(video, offerJson) { make(video); if (!(await media())) return; send("onAnswer", await rtc.answer(JSON.parse(offerJson))); },
+  async caller(video, ice) { make(video, ice); if (!(await media())) return; send("onOffer", await rtc.offer()); },
+  async callee(video, offerJson, ice) { make(video, ice); if (!(await media())) return; send("onAnswer", await rtc.answer(JSON.parse(offerJson))); },
   answer(j) { rtc && rtc.setAnswer(JSON.parse(j)); },
   cand(j) { rtc && rtc.addCand(JSON.parse(j)); },
   mute(on) { rtc && rtc.mute(on); },

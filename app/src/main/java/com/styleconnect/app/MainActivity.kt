@@ -1470,15 +1470,16 @@ class MainActivity : ComponentActivity() {
                 }
                 }
                 if (person != null && other != myId && !person.group && !iBlocked && !blockedMe) {
-                    TextButton(onClick = { withCallPerms(false) { Calls.place(other, false) } }) { Ico("phone", 22.dp, colors.primary) }
-                    TextButton(onClick = { withCallPerms(true) { Calls.place(other, true) } }) { Ico("video", 24.dp, colors.primary) }
-                }
-                if (person != null && other != myId && !person.group) TextButton(onClick = { Repo.block(other, !iBlocked) }) {
-                    if (iBlocked) Text("Разблок.") else Ico("block", 22.dp, colors.error)
+                    Box(Modifier.size(40.dp).clip(CircleShape).clickable { withCallPerms(false) { Calls.place(other, false) } }, Alignment.Center) { Ico("phone", 22.dp, colors.primary) }
+                    Box(Modifier.size(40.dp).clip(CircleShape).clickable { withCallPerms(true) { Calls.place(other, true) } }, Alignment.Center) { Ico("video", 24.dp, colors.primary) }
                 }
                 Box {
-                    TextButton(onClick = { menuOpen = true }) { Text("⋮", fontSize = 22.sp) }
+                    Box(Modifier.size(40.dp).clip(CircleShape).clickable { menuOpen = true }, Alignment.Center) { Text("⋮", fontSize = 22.sp) }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                        if (person != null && other != myId && !person.group) DropdownMenuItem(
+                            text = { Text(if (iBlocked) "Разблокировать" else "Заблокировать", color = if (iBlocked) colors.primary else colors.error) },
+                            leadingIcon = { Ico("block", 20.dp, if (iBlocked) colors.primary else colors.error) },
+                            onClick = { menuOpen = false; Repo.block(other, !iBlocked) })
                         DropdownMenuItem(text = { Text("Создать опрос") }, leadingIcon = { Ico("star", 20.dp) },
                             onClick = { menuOpen = false; pollDialog = true })
                         DropdownMenuItem(text = { Text("Поиск по сообщениям") }, leadingIcon = { Ico("search", 20.dp) },

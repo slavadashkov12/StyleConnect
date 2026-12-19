@@ -40,6 +40,9 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.ListenerRegistration
 import org.json.JSONObject
+import com.google.firebase.auth.FirebaseAuth
+import java.net.HttpURLConnection
+import java.net.URL
 
 class ActiveCall(val id: String, val other: String, val video: Boolean, val caller: Boolean, val offer: String?)
 class IncomingCall(val id: String, val from: String, val video: Boolean, val offer: String)
@@ -112,10 +115,13 @@ object Calls {
     /** Called when the page is ready: begins the call as caller or callee. */
     fun pageReady() {
         val a = active ?: return
-        if (a.caller) js("Call.caller(${a.video})") else {
-            js("Call.callee(${a.video}, ${q(a.offer.orEmpty())})")
-            listenCand(a.id, "callerCand")
-        }
+        Thread {
+            val ice = fetchIce()
+            if (a.caller) js("Call.caller(${a.video}, $ice)") else {
+                js("Call.callee(${a.video}, ${q(a.offer.orEmpty())}, $ice)")
+            }
+        }.start()
+        if (!a.caller) listenCand(a.id, "callerCand")
         listeners.add(doc(a.id).addSnapshotListener { s, _ ->
             val d = s?.data ?: return@addSnapshotListener
             val st = d["state"] as? String
@@ -129,6 +135,19 @@ object Calls {
                 if (cur != null && cur.id == a.id) cleanup()
             }
         })
+    }
+
+    /** Temporary Cloudflare TURN keys from our Worker; "null" falls back to the built-in servers. */
+    private fun fetchIce(): String {
+        try {
+            val user = FirebaseAuth.getInstance().currentUser ?: return "null"
+            val token = com.google.android.gms.tasks.Tasks.await(user.getIdToken(false), 8, java.util.concurrent.TimeUnit.SECONDS).token ?: return "null"
+            val c = URL(Notify.URL.trimEnd('/') + "/turn").openConnection() as HttpURLConnection
+            c.requestMethod = "POST"; c.connectTimeout = 8000; c.readTimeout = 8000
+            c.setRequestProperty("Authorization", "Bearer $token")
+            if (c.responseCode !in 200..299) return "null"
+            return JSONObject(c.inputStream.bufferedReader().readText()).getJSONArray("iceServers").toString()
+        } catch (e: Exception) { return "null" }
     }
 
     private fun listenCand(id: String, coll: String) {
