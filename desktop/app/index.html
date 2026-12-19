@@ -5,15 +5,28 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>StyleConnect</title>
 <style>
-:root{--bg:#fff;--panel:#fff;--text:#111418;--muted:#7b858f;--accent:#3390ec;--mine:#e3fdd1;--other:#fff;--line:#e8eaed;--wall:#d6e4c9;--input:#f1f3f5;--danger:#e53935}
-@media(prefers-color-scheme:dark){:root{--bg:#17212b;--panel:#1f2c38;--text:#f2f5f7;--muted:#8c9dad;--accent:#5ea8f2;--mine:#2f5c8f;--other:#1f2c38;--line:#2a3947;--wall:#0e1621;--input:#2a3947}}
+:root{--bg:#fff;--panel:#fff;--text:#111418;--muted:#7b858f;--accent:#0a6cff;--mine:#d9e9ff;--other:#fff;--line:#e8eaed;--wall:#e7eef8;--input:#f1f3f5;--danger:#e53935}
+@media(prefers-color-scheme:dark){:root{--bg:#17212b;--panel:#1f2c38;--text:#f2f5f7;--muted:#8c9dad;--accent:#3d9bff;--mine:#1f4f9a;--other:#1f2c38;--line:#2a3947;--wall:#0e1621;--input:#2a3947}}
 *{box-sizing:border-box}html,body{height:100%;margin:0}
 body{font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);overflow:hidden}
 button{font:inherit;cursor:pointer}a{color:var(--accent)}
 .hidden{display:none!important}.mut{color:var(--muted)}.click{cursor:pointer}.col{display:flex;flex-direction:column;gap:10px}.row{display:flex;gap:10px;align-items:center}
 .err{color:var(--danger);font-size:13px;min-height:1em}
 #login,#profile{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px}
-.logo{width:96px;height:96px;border-radius:50%;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-size:44px;font-weight:700}
+.logo{width:96px;height:96px;border-radius:22px;display:block;box-shadow:0 8px 24px #0a6cff44}
+.ic{vertical-align:-3px}.mi{display:flex;align-items:center;gap:10px}.chat b .ic{margin-right:4px;color:var(--muted)}
+.round{display:inline-flex;align-items:center;justify-content:center}
+.round .ic{margin:0;vertical-align:0}
+#splash{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;background:linear-gradient(180deg,#0a5ce6,#1ba0ff);color:#fff}
+#splash img{width:132px;height:132px;border-radius:30px;animation:pulse 1.8s ease-in-out infinite;box-shadow:0 12px 40px #0006}
+#splash h1{margin:0;font-size:30px}
+.spin{width:26px;height:26px;border:3px solid #fff5;border-top-color:#fff;border-radius:50%;animation:spin .9s linear infinite}
+@keyframes pulse{0%,100%{transform:scale(.94)}50%{transform:scale(1.06)}}@keyframes spin{to{transform:rotate(360deg)}}
+#login{background:linear-gradient(180deg,#0a5ce6,#1ba0ff);color:#fff}
+#login .logo{width:120px;height:120px;border-radius:28px}
+#login .tag{opacity:.85;margin-top:-6px}
+#login .btn{background:#fff;color:#0a5ce6;padding:13px 28px;font-size:16px}
+#login .err{color:#ffe0e0}
 .btn{background:var(--accent);color:#fff;border:0;border-radius:12px;padding:11px 20px;font-weight:600}
 .btn.ghost{background:transparent;color:var(--accent)}.btn.danger,.btn.ghost.danger{color:var(--danger)}
 .f{width:100%;max-width:340px;padding:11px 14px;border-radius:12px;border:1px solid var(--line);background:var(--bg);color:var(--text);font:inherit}
@@ -104,13 +117,14 @@ textarea.f{resize:none}
 </style>
 </head>
 <body>
+<div id="splash"><img src="logo.png" alt=""><h1>StyleConnect</h1><div class="spin"></div></div>
 <div id="login" class="hidden">
-  <div class="logo">S</div><h1 style="margin:0">StyleConnect</h1>
+  <img class="logo" src="logo.png" alt=""><h1 style="margin:0">StyleConnect</h1><div class="tag">Мессенджер для своих</div>
   <button class="btn" id="google">Войти через Google</button>
   <div id="loginErr" class="err" style="max-width:360px;text-align:center"></div>
 </div>
 <div id="profile" class="hidden">
-  <div class="logo">S</div><h2 style="margin:0">Ваш профиль</h2>
+  <img class="logo" src="logo.png" alt=""><h2 style="margin:0">Ваш профиль</h2>
   <input class="f" id="pName" placeholder="Имя" maxlength="60">
   <input class="f" id="pHandle" placeholder="@имя" maxlength="21">
   <button class="btn" id="pSave">Готово</button>
@@ -119,7 +133,7 @@ textarea.f{resize:none}
 </div>
 <div id="app" class="hidden">
   <aside id="side">
-    <header><button class="round" id="menuBtn" title="Меню">☰</button><div id="me"></div></header>
+    <header><button class="round" id="menuBtn" title="Меню" data-ic="menu"></button><div id="me"></div></header>
     <input id="search" placeholder="Поиск. Чтобы найти человека — @имя и Enter">
     <div id="upd" class="hidden"></div>
     <div id="note"></div>
@@ -127,29 +141,30 @@ textarea.f{resize:none}
   </aside>
   <section id="main">
     <div id="empty">Выберите чат</div>
-    <div id="head" class="hidden"><button id="back">←</button><div id="headInfo"><div class="av" id="hav" style="width:40px;height:40px"></div><div><b id="hname"></b><small id="hsub"></small></div></div><button class="round" id="hmenu" title="Меню чата">⋮</button></div>
-    <div id="sbar" class="hidden"><input id="sq" placeholder="Поиск по сообщениям"><button class="round" id="sx" title="Закрыть">✕</button></div>
+    <div id="head" class="hidden"><button id="back" data-ic="back" data-s="24"></button><div id="headInfo"><div class="av" id="hav" style="width:40px;height:40px"></div><div><b id="hname"></b><small id="hsub"></small></div></div><button class="round" id="hmenu" title="Меню чата" data-ic="more"></button></div>
+    <div id="sbar" class="hidden"><input id="sq" placeholder="Поиск по сообщениям"><button class="round" id="sx" title="Закрыть" data-ic="close"></button></div>
     <div id="pinbar" class="hidden"></div>
     <div id="msgs" class="hidden"></div>
     <div id="blockBar" class="hidden"></div>
     <div id="bar" class="hidden">
-      <div id="replyBar" class="hidden"><b>↩️ Ответ</b><div id="replyTxt"></div><button class="round" id="replyX">✕</button></div>
-      <div id="editBar" class="hidden"><b>✏️ Изменить</b><div id="editTxt"></div><button class="round" id="editX">✕</button></div>
+      <div id="replyBar" class="hidden"><b data-ic="reply" data-s="16"> Ответ</b><div id="replyTxt"></div><button class="round" id="replyX" data-ic="close"></button></div>
+      <div id="editBar" class="hidden"><b data-ic="edit" data-s="16"> Изменить</b><div id="editTxt"></div><button class="round" id="editX" data-ic="close"></button></div>
       <div id="inputs">
-        <button class="round" id="attach" title="Фото или файл">📎</button>
+        <button class="round" id="attach" title="Фото или файл" data-ic="attach"></button>
         <input type="file" id="file" class="hidden">
-        <button class="round" id="emoji" title="Эмодзи">🙂</button>
-        <button class="round" id="stick" title="Стикеры">🎭</button>
+        <button class="round" id="emoji" title="Эмодзи" data-ic="smile"></button>
+        <button class="round" id="stick" title="Стикеры" data-ic="sticker"></button>
         <textarea id="text" rows="1" placeholder="Сообщение"></textarea>
-        <button class="round" id="mic" title="Голосовое сообщение">🎤</button>
-        <button class="round send" id="send" title="Отправить (Enter)">➤</button>
+        <button class="round" id="mic" title="Голосовое сообщение" data-ic="mic"></button>
+        <button class="round send" id="send" title="Отправить (Enter)" data-ic="send"></button>
       </div>
-      <div id="recBar" class="hidden"><button class="round" id="recX" title="Отмена">✕</button><span class="dot">●</span><b id="recTime">0:00</b><span style="flex:1"></span><button class="round send" id="recSend">➤</button></div>
+      <div id="recBar" class="hidden"><button class="round" id="recX" title="Отмена" data-ic="close"></button><span class="dot">●</span><b id="recTime">0:00</b><span style="flex:1"></span><button class="round send" id="recSend" data-ic="send"></button></div>
     </div>
   </section>
   <aside id="info" class="hidden"></aside>
 </div>
-<div id="zoom" class="hidden"><button class="round" id="zoomX">✕</button><img alt=""></div>
+<div id="zoom" class="hidden"><button class="round" id="zoomX" data-ic="close"></button><img alt=""></div>
+<script src="icons.js"></script>
 <script type="module" src="app.js"></script>
 </body>
 </html>

@@ -31,7 +31,7 @@ let stops = [], userStops = new Map(), offMsgs = null, curDocs = [], pinger = nu
 let pins = new Set(JSON.parse(localStorage.getItem("pins") || "[]"));
 let editing = null, pendingOpen = null, lastTyping = 0, rec = null, notified = new Set();
 
-const show = (id) => ["login", "profile", "app"].forEach((x) => $(x).classList.toggle("hidden", x !== id));
+const show = (id) => ["splash", "login", "profile", "app"].forEach((x) => $(x).classList.toggle("hidden", x !== id));
 const ms = (ts) => (ts && ts.toMillis ? ts.toMillis() : 0);
 const hhmm = (t) => t ? new Date(t).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" }) : "";
 const dayOf = (t) => t ? new Date(t).toLocaleDateString("ru", { day: "numeric", month: "long", year: "numeric" }) : "";
@@ -123,7 +123,7 @@ async function doUpdate(url) {
 }
 function showUpdate(url) {
   const box = $("upd"); box.innerHTML = "";
-  box.append(h("span", {}, "⬇️ Доступна новая версия"), h("button", { class: "btn", onclick: () => doUpdate(url) }, "Обновить"));
+  box.append(h("span", {}, ico("download", 18), " Доступна новая версия"), h("button", { class: "btn", onclick: () => doUpdate(url) }, "Обновить"));
   box.classList.remove("hidden");
   if (!updAsked) {
     updAsked = true;
@@ -276,9 +276,9 @@ const mentionsMe = (t) => !!t && new RegExp("(^|[^A-Za-z0-9_])@" + (me.handle ||
 const isTyping = (c) => !c.group && c.other !== me.uid && Date.now() - (c.typing?.[c.other] || 0) < 5000;
 function preview(m) {
   if (!m) return "";
-  if (m.kind === "image") return "🖼 Фото" + (m.text ? " · " + m.text : "");
-  if (m.kind === "voice") return "🎤 Голосовое";
-  if (m.kind === "file") return "📎 " + (m.fname || "Файл");
+  if (m.kind === "image") return "Фото" + (m.text ? " · " + m.text : "");
+  if (m.kind === "voice") return "Голосовое сообщение";
+  if (m.kind === "file") return "Файл: " + (m.fname || "");
   return m.text || "";
 }
 
@@ -296,7 +296,7 @@ function renderList() {
     const row = h("div", { class: "chat" + (current === c.id ? " on" : ""), onclick: () => openChat(c.id),
       oncontextmenu: (e) => { e.preventDefault(); menuAt(e, [[pins.has(c.id) ? "Открепить" : "Закрепить", () => togglePin(c.id)]]); } },
       av(nameOf(c), avatarOf(c)),
-      h("div", { class: "t" }, h("b", {}, (pins.has(c.id) ? "📌 " : "") + (isMuted(c) ? "🔕 " : "") + nameOf(c)), sub),
+      h("div", { class: "t" }, h("b", {}, pins.has(c.id) ? ico("pin", 13) : null, isMuted(c) ? ico("bellOff", 13) : null, nameOf(c)), sub),
       h("div", { class: "r" }, h("small", {}, c.last ? hhmm(ms(c.last.time)) : ""), c.ment ? h("span", { class: "badge", style: "margin-right:4px" }, "@") : null, c.unread ? h("span", { class: "badge" }, String(c.unread)) : null));
     box.append(row);
   });
@@ -329,7 +329,10 @@ function closeMenu() { menuEl && menuEl.remove(); menuEl = null; }
 function menuAt(e, items, extra) {
   closeMenu();
   menuEl = h("div", { class: "menu" }, extra || null,
-    items.map(([label, fn, danger]) => h("div", { class: "mi" + (danger ? " danger" : ""), onclick: () => { closeMenu(); fn(); } }, label)));
+    items.map(([label, fn, danger]) => {
+      const t = /^\{(\w+)\}(.*)$/.exec(label);
+      return h("div", { class: "mi" + (danger ? " danger" : ""), onclick: () => { closeMenu(); fn(); } }, t ? [ico(t[1], 18), t[2]] : label);
+    }));
   document.body.append(menuEl);
   const r = menuEl.getBoundingClientRect();
   menuEl.style.left = Math.max(4, Math.min(e.clientX, innerWidth - r.width - 4)) + "px";
@@ -341,9 +344,9 @@ document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeMen
 $("menuBtn").onclick = (e) => {
   e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect();
   menuAt({ clientX: r.left, clientY: r.bottom + 4 }, [
-    ["👤 Мой профиль", editProfile], ["👥 Новая группа", newGroup], ["🔗 Вступить по ссылке", joinGroup],
-    ["⚙️ Настройки", settingsDialog],
-    ["⭐ Избранное", () => openWith(me.uid)], ["⎋ Выйти", () => signOut(auth), true]]);
+    ["{user}Мой профиль", editProfile], ["{users}Новая группа", newGroup], ["{link}Вступить по ссылке", joinGroup],
+    ["{settings}Настройки", settingsDialog],
+    ["{star}Избранное", () => openWith(me.uid)], ["{logout}Выйти", () => signOut(auth), true]]);
 };
 
 /* ---------- модальные окна ---------- */
@@ -366,9 +369,9 @@ function settingsDialog() {
     h("div", { class: "sec" }, "Конфиденциальность"),
     h("label", { class: "row" }, cb, " Скрывать «был(а) в сети»"),
     h("div", { class: "sec" }, "Уведомления"),
-    h("div", {}, "🔔 Push на телефон: " + (PUSH_URL.startsWith("http") ? "включён" : "выключен")),
+    h("div", {}, ico("bell", 16), " Push на телефон: " + (PUSH_URL.startsWith("http") ? "включён" : "выключен")),
     h("div", { class: "sec" }, "О приложении"),
-    h("div", {}, "Версия " + (appVer || "(сайт)"))), [["Закрыть", closeModal, true]]);
+    h("div", {}, "Сборка № " + (appNum || "(сайт)") + " · версия " + (appVer || "—"))), [["Закрыть", closeModal, true]]);
 }
 function newGroup() {
   const name = h("input", { class: "f", placeholder: "Название группы", maxlength: "60" });
@@ -502,8 +505,8 @@ function renderPin() {
   box.innerHTML = "";
   box.classList.toggle("hidden", !c.pin);
   if (!c.pin) return;
-  box.append(h("div", { class: "pt", onclick: () => { const el = $("msgs").querySelector(`[data-id="${c.pin.id}"]`); el && el.scrollIntoView({ block: "center" }); } }, "📌 " + (c.pin.text || "Сообщение")),
-    h("button", { class: "round", title: "Открепить", onclick: () => pinMsg(null) }, "✕"));
+  box.append(h("div", { class: "pt", onclick: () => { const el = $("msgs").querySelector(`[data-id="${c.pin.id}"]`); el && el.scrollIntoView({ block: "center" }); } }, ico("pin", 15), " " + (c.pin.text || "Сообщение")),
+    h("button", { class: "round", title: "Открепить", onclick: () => pinMsg(null) }, ico("close", 18)));
 }
 async function pinMsg(d) {
   const c = cur(); if (!c) return;
@@ -536,7 +539,7 @@ function joinGroup() {
 function linkify(t) {
   return t.split(/(https?:\/\/[^\s]+|@[A-Za-z0-9_]{3,20})/g).map((p, i) => i % 2 ? (p[0] === "@" ? h("span", { class: "men" }, p) : h("a", { href: p, target: "_blank", rel: "noopener" }, p)) : p);
 }
-const tick = (m) => m.status === "read" ? h("span", { class: "tk read" }, "✓✓") : m.status === "delivered" ? h("span", { class: "tk" }, "✓✓") : h("span", { class: "tk" }, "✓");
+const tick = (m) => m.status === "read" ? h("span", { class: "tk read" }, ico("check2", 15)) : m.status === "delivered" ? h("span", { class: "tk" }, ico("check2", 15)) : h("span", { class: "tk" }, ico(m.status === "pending" ? "clock" : "check", 14));
 
 function shownDocs() {
   const c = cur(), q = ($("sq").value || "").trim().toLowerCase();
@@ -554,12 +557,12 @@ function renderMsgs() {
     if (t && dy !== last) { last = dy; box.append(h("div", { class: "day" }, dy)); }
     const el = h("div", { class: "m" + (mine ? " mine" : "") + (isBig(m.text) && !m.url && !m.reply && !m.fwd ? " big" : ""), "data-id": d.id });
     if (c.group && !mine) el.append(h("div", { class: "who", style: "cursor:pointer", onclick: () => showUser(m.from) }, users.get(m.from)?.name || "…"));
-    if (m.fwd) el.append(h("div", { class: "fwd" }, "↪ Переслано от " + m.fwd));
+    if (m.fwd) el.append(h("div", { class: "fwd" }, ico("forward", 13), " Переслано от " + m.fwd));
     if (m.reply && m.reply.text) el.append(h("div", { class: "quote" }, h("b", {}, m.reply.name || ""), h("div", {}, m.reply.text)));
     if (m.url) {
       if (m.kind === "image") el.append(h("img", { src: small(m.url, 700), onclick: () => zoom(m.url) }));
       else if (m.kind === "voice") el.append(h("audio", { controls: "", preload: "none", src: m.url }), h("small", { class: "mut" }, m.dur ? ` ${Math.floor(m.dur / 60)}:${String(m.dur % 60).padStart(2, "0")}` : ""));
-      else el.append(h("a", { class: "file", href: m.url, target: "_blank", rel: "noopener" }, "📎 " + (m.fname || "Файл")));
+      else el.append(h("a", { class: "file", href: m.url, target: "_blank", rel: "noopener" }, [ico("file", 16), " " + (m.fname || "Файл")]));
     }
     if (m.text) el.append(h("div", {}, linkify(m.text)));
     const rx = Object.values(m.reactions || {});
@@ -581,13 +584,13 @@ function msgMenu(e, d) {
   const m = d.data(), c = cur(), mine = m.from === me.uid;
   const row = h("div", { class: "rxrow" }, REACTIONS.map((r) => h("span", { onclick: () => { closeMenu(); react(d, r); } }, r)));
   const items = [];
-  items.push(["↩️ Ответить", () => startReply(d)]);
-  items.push(["↪️ Переслать", () => forwardDialog(d)]);
-  items.push(["📌 Закрепить", () => pinMsg(d)]);
-  if (m.text) items.push(["📋 Копировать", () => navigator.clipboard?.writeText(m.text)]);
-  if (mine && m.text && !m.url) items.push(["✏️ Изменить", () => startEdit(d)]);
-  items.push(["🙈 Удалить у меня", () => updateDoc(d.ref, { hidden: arrayUnion(me.uid) }).catch((x) => note("Не удалось: " + x.code))]);
-  if (mine || (c.group && c.admins?.includes(me.uid))) items.push(["🗑 Удалить у всех", () => confirm("Удалить сообщение?") && deleteDoc(d.ref).catch((x) => note("Не удалось: " + x.code)), true]);
+  items.push(["{reply}Ответить", () => startReply(d)]);
+  items.push(["{forward}Переслать", () => forwardDialog(d)]);
+  items.push(["{pin}Закрепить", () => pinMsg(d)]);
+  if (m.text) items.push(["{copy}Копировать", () => navigator.clipboard?.writeText(m.text)]);
+  if (mine && m.text && !m.url) items.push(["{edit}Изменить", () => startEdit(d)]);
+  items.push(["{eyeOff}Удалить у меня", () => updateDoc(d.ref, { hidden: arrayUnion(me.uid) }).catch((x) => note("Не удалось: " + x.code))]);
+  if (mine || (c.group && c.admins?.includes(me.uid))) items.push(["{trash}Удалить у всех", () => confirm("Удалить сообщение?") && deleteDoc(d.ref).catch((x) => note("Не удалось: " + x.code)), true]);
   menuAt(e, items, row);
 }
 function react(d, emoji) {
@@ -649,11 +652,11 @@ $("hmenu").onclick = (e) => {
   e.stopPropagation(); const c = cur(); if (!c) return;
   const r = e.currentTarget.getBoundingClientRect();
   menuAt({ clientX: r.right - 210, clientY: r.bottom + 4 }, [
-    ["🔍 Поиск по сообщениям", () => { $("sbar").classList.remove("hidden"); $("sq").focus(); }],
-    [isMuted(c) ? "🔔 Включить звук" : "🔕 Отключить звук", () =>
+    ["{search}Поиск по сообщениям", () => { $("sbar").classList.remove("hidden"); $("sq").focus(); }],
+    [isMuted(c) ? "{bell}Включить звук" : "{bellOff}Отключить звук", () =>
       updateDoc(doc(db, "users", me.uid), { muted: isMuted(c) ? arrayRemove(keyOf(c)) : arrayUnion(keyOf(c)) }).catch((x) => note("Не удалось: " + x.code))],
-    ...(c.group && c.admins?.includes(me.uid) ? [["🔗 Ссылка-приглашение", () => inviteLink(false)], ["♻️ Сбросить ссылку", () => inviteLink(true)]] : []),
-    ["🧹 Очистить историю", () => {
+    ...(c.group && c.admins?.includes(me.uid) ? [["{link}Ссылка-приглашение", () => inviteLink(false)], ["{refresh}Сбросить ссылку", () => inviteLink(true)]] : []),
+    ["{clear}Очистить историю", () => {
       if (!confirm("Очистить историю? Сообщения исчезнут только у вас.")) return;
       const last = Math.max(0, ...curDocs.map((d) => ms(d.data().time))) || Date.now();
       updateDoc(doc(db, "users", me.uid), { ["cleared." + keyOf(c)]: last }).catch((x) => note("Не удалось: " + x.code));
@@ -760,13 +763,13 @@ function showInfo(uid) {
   if (!uid && !c) return closeInfo();
   const target = uid || (c.group ? null : c.other);
   box.innerHTML = ""; box.classList.remove("hidden"); $("app").classList.add("withInfo");
-  box.append(h("div", { class: "ihead" }, h("b", {}, target ? "Профиль" : "Группа"), h("button", { class: "round", onclick: closeInfo }, "✕")));
+  box.append(h("div", { class: "ihead" }, h("b", {}, target ? "Профиль" : "Группа"), h("button", { class: "round", onclick: closeInfo }, ico("close", 18))));
   const media = h("div", {});
   const mediaDocs = (c && (!target || chatIdOf(me.uid, target) === c.id)) ? curDocs.filter((d) => d.data().url && vis(c, d)) : [];
   if (mediaDocs.length) {
     const imgs = mediaDocs.filter((d) => d.data().kind === "image"), files = mediaDocs.filter((d) => d.data().kind === "file");
     if (imgs.length) media.append(h("div", { class: "sec" }, "Фото"), h("div", { class: "grid" }, imgs.slice(-12).reverse().map((d) => h("img", { src: small(d.data().url, 200), onclick: () => zoom(d.data().url) }))));
-    if (files.length) media.append(h("div", { class: "sec" }, "Файлы"), files.slice(-8).reverse().map((d) => h("a", { class: "frow", href: d.data().url, target: "_blank", rel: "noopener" }, "📎 " + (d.data().fname || "Файл"))));
+    if (files.length) media.append(h("div", { class: "sec" }, "Файлы"), files.slice(-8).reverse().map((d) => h("a", { class: "frow", href: d.data().url, target: "_blank", rel: "noopener" }, [ico("file", 16), " " + (d.data().fname || "Файл")])));
   }
   if (target) {
     const u = users.get(target) || {}; watchUser(target);
@@ -782,7 +785,7 @@ function showInfo(uid) {
         h("button", { class: "btn ghost", onclick: () => togglePin(id) }, pins.has(id) ? "Открепить" : "Закрепить"),
         h("button", { class: "btn ghost", onclick: () => { navigator.clipboard?.writeText(`${u.name} — @${u.handle} в StyleConnect: ${SITE}`); note("Скопировано"); } }, "Поделиться"),
         target !== me.uid ? h("button", { class: "btn ghost danger", onclick: () => block(target, !iBlocked(target)).then(() => showInfo(uid)) }, iBlocked(target) ? "Разблокировать" : "Заблокировать") : null),
-      common.length ? [h("div", { class: "sec" }, "Общие группы"), common.map((g) => h("div", { class: "frow click", onclick: () => openChat(g.id) }, "👥 " + g.name))] : null,
+      common.length ? [h("div", { class: "sec" }, "Общие группы"), common.map((g) => h("div", { class: "frow click", onclick: () => openChat(g.id) }, [ico("users", 16), " " + g.name]))] : null,
       media));
   } else {
     const admin = c.admins?.includes(me.uid), owner = c.owner === me.uid;
@@ -799,7 +802,7 @@ function showInfo(uid) {
       c.members.map((m) => { const u = users.get(m) || {};
         return h("div", { class: "member" }, h("div", { class: "row click", style: "flex:1", onclick: () => showUser(m) }, av(u.name, u.avatar, 38),
           h("div", {}, h("b", {}, (u.name || "…") + (m === me.uid ? " (вы)" : "")), h("small", { class: "mut" }, "@" + (u.handle || "") + (m === c.owner ? " · владелец" : c.admins?.includes(m) ? " · админ" : "")))),
-          admin && m !== me.uid && m !== c.owner ? h("button", { class: "round", title: "Удалить", onclick: () => confirm("Удалить участника?") && updateDoc(doc(db, "groups", c.id), { members: arrayRemove(m), admins: arrayRemove(m) }).catch((e) => note("Не удалось: " + e.code)) }, "✕") : null); }),
+          admin && m !== me.uid && m !== c.owner ? h("button", { class: "round", title: "Удалить", onclick: () => confirm("Удалить участника?") && updateDoc(doc(db, "groups", c.id), { members: arrayRemove(m), admins: arrayRemove(m) }).catch((e) => note("Не удалось: " + e.code)) }, ico("close", 18)) : null); }),
       media,
       !owner ? h("button", { class: "btn ghost danger", style: "margin-top:12px", onclick: () => confirm("Покинуть группу?") && updateDoc(doc(db, "groups", c.id), { members: arrayRemove(me.uid), admins: arrayRemove(me.uid) }).catch((e) => note("Не удалось: " + e.code)) }, "Покинуть группу") : null));
   }

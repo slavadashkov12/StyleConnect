@@ -71,15 +71,15 @@ import java.util.Date
 import java.util.Locale
 
 private val Light = lightColorScheme(
-    primary = Color(0xFF3390EC), onPrimary = Color.White,
-    primaryContainer = Color(0xFFE3FDD1), onPrimaryContainer = Color(0xFF101810),
+    primary = Color(0xFF0A6CFF), onPrimary = Color.White,
+    primaryContainer = Color(0xFFD9E9FF), onPrimaryContainer = Color(0xFF0B1E3A),
     background = Color.White, surface = Color.White, onSurface = Color(0xFF111418),
     surfaceVariant = Color(0xFFF1F3F5), onSurfaceVariant = Color(0xFF7B858F),
     outlineVariant = Color(0xFFE8EAED)
 )
 private val Dark = darkColorScheme(
-    primary = Color(0xFF5EA8F2), onPrimary = Color.White,
-    primaryContainer = Color(0xFF2F5C8F), onPrimaryContainer = Color.White,
+    primary = Color(0xFF3D9BFF), onPrimary = Color.White,
+    primaryContainer = Color(0xFF1F4F9A), onPrimaryContainer = Color.White,
     background = Color(0xFF17212B), surface = Color(0xFF1F2C38), onSurface = Color(0xFFF2F5F7),
     surfaceVariant = Color(0xFF2A3947), onSurfaceVariant = Color(0xFF8C9DAD),
     outlineVariant = Color(0xFF2A3947)
@@ -95,10 +95,10 @@ private fun isBigEmoji(t: String) = t.isNotEmpty() && t.length <= 12 && t.all { 
 private val Reactions = listOf("👍", "👎", "❤️", "🔥", "🎉", "😂", "😮", "😢", "😡", "🙏", "👏", "🤔")
 
 private fun preview(m: Message) = when {
-    m.voice -> "🎤 Голосовое сообщение"
+    m.voice -> "Голосовое сообщение"
     m.url.isEmpty() -> m.text
-    m.image -> "📷 Фото" + if (m.text.isNotEmpty()) ": " + m.text else ""
-    else -> "📎 " + m.fname
+    m.image -> "Фото" + if (m.text.isNotEmpty()) ": " + m.text else ""
+    else -> "Файл: " + m.fname
 }
 
 private val bitmaps = object : android.util.LruCache<String, android.graphics.Bitmap>(24 * 1024 * 1024) {
@@ -161,12 +161,7 @@ class MainActivity : ComponentActivity() {
                     }
                     LaunchedEffect(chat, inForeground, Repo.step) { Repo.view(if (inForeground) chat else null) }
                     when (Repo.step) {
-                        Step.LOADING -> Page("StyleConnect", Repo.info.ifEmpty { "Подключаюсь…" }) {
-                            if (Repo.info.isNotEmpty()) {
-                                Button(onClick = { Repo.retry() }) { Text("Повторить") }
-                                TextButton(onClick = { Repo.signOut() }) { Text("Выйти") }
-                            }
-                        }
+                        Step.LOADING -> Splash()
                         Step.SIGNED_OUT -> Login()
                         Step.PROFILE -> Profile()
                         Step.READY -> Home(chat)
@@ -384,11 +379,37 @@ class MainActivity : ComponentActivity() {
     override fun onStop() { inForeground = false; super.onStop() }
 
     @Composable
+    private fun Splash() {
+        val pulse = androidx.compose.animation.core.rememberInfiniteTransition(label = "splash")
+        val k by pulse.animateFloat(0.92f, 1.06f, androidx.compose.animation.core.infiniteRepeatable(
+            androidx.compose.animation.core.tween(900, easing = androidx.compose.animation.core.FastOutSlowInEasing),
+            androidx.compose.animation.core.RepeatMode.Reverse), label = "k")
+        Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(Color(0xFF0A5CE6), Color(0xFF1BA0FF)))),
+            contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.safeDrawingPadding().padding(32.dp)) {
+                Image(androidx.compose.ui.res.painterResource(R.drawable.logo), null,
+                    Modifier.size(132.dp).graphicsLayer(scaleX = k, scaleY = k).clip(RoundedCornerShape(30.dp)))
+                Spacer(Modifier.height(22.dp))
+                Text("StyleConnect", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold)
+                Spacer(Modifier.height(20.dp))
+                if (Repo.info.isEmpty()) {
+                    CircularProgressIndicator(Modifier.size(26.dp), color = Color.White, strokeWidth = 2.5.dp)
+                } else {
+                    Text(Repo.info, color = Color.White.copy(alpha = 0.9f), textAlign = TextAlign.Center)
+                    Spacer(Modifier.height(14.dp))
+                    Button(onClick = { Repo.retry() }, colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color(0xFF0A5CE6))) { Text("Повторить") }
+                    TextButton(onClick = { Repo.signOut() }) { Text("Выйти", color = Color.White) }
+                }
+            }
+        }
+    }
+
+    @Composable
     private fun Page(title: String, text: String, content: @Composable ColumnScope.() -> Unit) {
         Column(Modifier.fillMaxSize().safeDrawingPadding().verticalScroll(rememberScrollState()).padding(28.dp),
             horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
             Spacer(Modifier.height(48.dp))
-            Avatar("S", 104, MaterialTheme.colorScheme.primary)
+            Image(androidx.compose.ui.res.painterResource(R.drawable.logo), null, Modifier.size(104.dp).clip(RoundedCornerShape(24.dp)))
             Spacer(Modifier.height(8.dp))
             Text(title, fontSize = 26.sp, fontWeight = FontWeight.Bold, textAlign = TextAlign.Center)
             if (text.isNotEmpty()) Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
@@ -515,11 +536,11 @@ class MainActivity : ComponentActivity() {
             Box(Modifier.weight(1f)) { when (tab) { 0 -> Chats(); 1 -> Contacts(); else -> Settings() } }
             NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                 NavigationBarItem(selected = tab == 0, onClick = { tab = 0; Repo.info = "" },
-                    icon = { Text("💬", fontSize = 20.sp) }, label = { Text("Чаты") })
+                    icon = { Ico("chat", 24.dp) }, label = { Text("Чаты") })
                 NavigationBarItem(selected = tab == 1, onClick = { tab = 1; Repo.info = "" },
-                    icon = { Text("📇", fontSize = 20.sp) }, label = { Text("Контакты") })
+                    icon = { Ico("contacts", 24.dp) }, label = { Text("Контакты") })
                 NavigationBarItem(selected = tab == 2, onClick = { tab = 2; Repo.info = "" },
-                    icon = { Text("👤", fontSize = 20.sp) }, label = { Text("Профиль") })
+                    icon = { Ico("settings", 24.dp) }, label = { Text("Настройки") })
             }
         }
     }
@@ -543,7 +564,7 @@ class MainActivity : ComponentActivity() {
                     .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y),
                 contentScale = ContentScale.Fit)
             TextButton(onClick = { viewer = null }, modifier = Modifier.align(Alignment.TopStart).statusBarsPadding()) {
-                Text("✕", color = Color.White, fontSize = 24.sp)
+                Ico("close", 26.dp, Color.White)
             }
         }
     }
@@ -584,7 +605,7 @@ class MainActivity : ComponentActivity() {
                             Text(if (uid in g.admins) "админ" else "@" + p?.handle.orEmpty(), fontSize = 13.sp,
                                 color = colors.onSurfaceVariant)
                         }
-                        if (admin && uid != myId) TextButton(onClick = { Repo.removeMember(gid, uid) }) { Text("✕") }
+                        if (admin && uid != myId) TextButton(onClick = { Repo.removeMember(gid, uid) }) { Ico("close", 20.dp) }
                     }
                 }
                 OutlinedButton(onClick = { Repo.leaveGroup(gid); profile = null; open = null },
@@ -686,7 +707,7 @@ class MainActivity : ComponentActivity() {
                 if (files.isNotEmpty()) {
                     Text("Файлы: " + files.size, fontWeight = FontWeight.SemiBold)
                     files.forEach { m ->
-                        Text("📎 " + m.fname, color = colors.primary, modifier = Modifier.fillMaxWidth()
+                        Text(m.fname, color = colors.primary, modifier = Modifier.fillMaxWidth()
                             .clickable { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(m.url))) }.padding(vertical = 4.dp))
                     }
                 }
@@ -783,12 +804,13 @@ class MainActivity : ComponentActivity() {
                 Field(bio, { bio = it.take(140) }, "О себе")
                 Main("Сохранить", name.isNotBlank() && handle.isNotBlank()) { Repo.updateProfile(name, handle, bio) }
                 Text("Уведомления", Modifier.fillMaxWidth(), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                Text("🔔 " + Repo.pushStatus, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(Repo.pushStatus, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 TextButton(onClick = { Repo.registerPush() }) { Text("Включить уведомления заново") }
                 Text("Конфиденциальность", Modifier.fillMaxWidth(), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 TextButton(onClick = { Repo.changeHideSeen(!Repo.hideSeen) }) {
-                    Text("🙈 Скрывать «был(а) в сети»: " + (if (Repo.hideSeen) "да" else "нет"))
+                    Text("Скрывать «был(а) в сети»: " + (if (Repo.hideSeen) "да" else "нет"))
                 }
+                Text("Сборка № " + currentVersion(), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 if (Repo.info.isNotEmpty()) Text(Repo.info, textAlign = TextAlign.Center)
                 TextButton(onClick = { tab = 0; open = null; profile = null; contacts = null; registered.clear(); Repo.signOut() }) {
                     Text("Выйти", color = MaterialTheme.colorScheme.error)
@@ -850,13 +872,15 @@ class MainActivity : ComponentActivity() {
                     Text("StyleConnect", fontSize = 21.sp, fontWeight = FontWeight.Bold)
                     Text("@" + me.handle, fontSize = 13.sp, color = colors.onSurfaceVariant)
                 }
-                TextButton(onClick = { joining = true }) { Text("🔗", fontSize = 20.sp) }
-                TextButton(onClick = { creating = true }) { Text("👥", fontSize = 22.sp) }
+                TextButton(onClick = { joining = true }) { Ico("link", 24.dp, colors.primary) }
+                TextButton(onClick = { creating = true }) { Ico("users", 26.dp, colors.primary) }
             }
             updateUrl?.let { u ->
                 Row(Modifier.fillMaxWidth().background(colors.primary).clickable { openUpdate(u) }.padding(horizontal = 16.dp, vertical = 10.dp),
                     verticalAlignment = Alignment.CenterVertically) {
-                    Text("⬇️ Доступна новая версия", Modifier.weight(1f), color = colors.onPrimary, fontWeight = FontWeight.SemiBold)
+                    Ico("download", 20.dp, colors.onPrimary)
+                    Spacer(Modifier.width(8.dp))
+                    Text("Доступна новая версия", Modifier.weight(1f), color = colors.onPrimary, fontWeight = FontWeight.SemiBold)
                     Text(updateStatus.ifEmpty { "Обновить" }, color = colors.onPrimary)
                 }
             }
@@ -871,7 +895,7 @@ class MainActivity : ComponentActivity() {
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp),
                     modifier = Modifier.padding(32.dp)) {
                     Box(Modifier.size(120.dp).background(colors.surfaceVariant, CircleShape), Alignment.Center) {
-                        Text("💬", fontSize = 52.sp)
+                        Ico("chat", 56.dp, colors.onSurfaceVariant)
                     }
                     Text("Тут пока ничего нет", fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
                     Text("Найдите друга по @имени", color = colors.onSurfaceVariant, textAlign = TextAlign.Center)
@@ -888,8 +912,8 @@ class MainActivity : ComponentActivity() {
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 Text(p.name, Modifier.weight(1f), fontSize = 17.sp, fontWeight = FontWeight.SemiBold,
                                     maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                if (p.uid in Repo.pins) Text("📌 ", fontSize = 12.sp)
-                                if (p.uid in Repo.muted) Text("🔕 ", fontSize = 12.sp)
+                                if (p.uid in Repo.pins) { Ico("pin", 14.dp, colors.primary); Spacer(Modifier.width(4.dp)) }
+                                if (p.uid in Repo.muted) { Ico("bellOff", 14.dp, colors.onSurfaceVariant); Spacer(Modifier.width(4.dp)) }
                                 if (last != null) Text(clock(last.time), fontSize = 12.sp, color = colors.onSurfaceVariant)
                             }
                             Row(Modifier.padding(top = 3.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1027,17 +1051,18 @@ class MainActivity : ComponentActivity() {
                 }
                 }
                 if (person != null && other != myId && !person.group) TextButton(onClick = { Repo.block(other, !iBlocked) }) {
-                    Text(if (iBlocked) "Разблок." else "⛔")
+                    if (iBlocked) Text("Разблок.") else Ico("block", 22.dp, colors.error)
                 }
                 Box {
                     TextButton(onClick = { menuOpen = true }) { Text("⋮", fontSize = 22.sp) }
                     DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                        DropdownMenuItem(text = { Text("Поиск по сообщениям") },
+                        DropdownMenuItem(text = { Text("Поиск по сообщениям") }, leadingIcon = { Ico("search", 20.dp) },
                             onClick = { menuOpen = false; searching = true })
-                        DropdownMenuItem(text = { Text(if (mutedHere) "🔔 Включить звук" else "🔕 Отключить звук") },
+                        DropdownMenuItem(text = { Text(if (mutedHere) "Включить звук" else "Отключить звук") },
+                            leadingIcon = { Ico(if (mutedHere) "bell" else "bellOff", 20.dp) },
                             onClick = { menuOpen = false; Repo.toggleMute(other) })
                         if (person?.group == true && myId != null && person.admins.contains(myId)) {
-                            DropdownMenuItem(text = { Text("🔗 Ссылка-приглашение") }, onClick = {
+                            DropdownMenuItem(text = { Text("Ссылка-приглашение") }, leadingIcon = { Ico("link", 20.dp) }, onClick = {
                                 menuOpen = false
                                 Repo.makeInvite(other) {
                                     clipboard.setText(AnnotatedString(it))
@@ -1060,12 +1085,14 @@ class MainActivity : ComponentActivity() {
             if (searching) Row(Modifier.fillMaxWidth().background(colors.surface).padding(horizontal = 12.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 Input(needle, { needle = it }, "Поиск по сообщениям", Modifier.weight(1f), 1)
-                TextButton(onClick = { searching = false; needle = "" }) { Text("✕") }
+                TextButton(onClick = { searching = false; needle = "" }) { Ico("close", 20.dp) }
             }
             Repo.pinned[other]?.let { pin ->
                 Row(Modifier.fillMaxWidth().background(colors.surface).padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("📌 " + pin.second, Modifier.weight(1f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    TextButton(onClick = { Repo.pinMessage(other, null) }) { Text("✕") }
+                    Ico("pin", 16.dp, colors.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text(pin.second, Modifier.weight(1f), fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    TextButton(onClick = { Repo.pinMessage(other, null) }) { Ico("close", 20.dp) }
                 }
             }
             if (Repo.info.isNotEmpty()) Text(Repo.info, Modifier.fillMaxWidth().background(colors.surface).padding(horizontal = 16.dp))
@@ -1105,19 +1132,21 @@ class MainActivity : ComponentActivity() {
             val context = editing ?: replying
             if (context != null) Surface(color = colors.surface) {
                 Row(Modifier.fillMaxWidth().padding(start = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text((if (editing != null) "✏ " else "↩ ") + Repo.previewText(context), Modifier.weight(1f), maxLines = 1,
+                    Ico(if (editing != null) "edit" else "reply", 18.dp, colors.primary)
+                    Spacer(Modifier.width(8.dp))
+                    Text(Repo.previewText(context), Modifier.weight(1f), maxLines = 1,
                         overflow = TextOverflow.Ellipsis, color = colors.primary)
                     TextButton(onClick = {
                         if (editing != null) draft = ""
                         editing = null; replying = null
-                    }) { Text("✕") }
+                    }) { Ico("close", 20.dp) }
                 }
             }
             Surface(color = colors.surface) {
                 Row(Modifier.fillMaxWidth().then(if (emojiPanel) Modifier else Modifier.navigationBarsPadding()).padding(8.dp),
                     verticalAlignment = Alignment.Bottom) {
-                    TextButton(onClick = { picker.launch("*/*") }, enabled = !iBlocked && !blockedMe) { Text("📎", fontSize = 22.sp) }
-                    TextButton(onClick = { emojiPanel = !emojiPanel }) { Text("🙂", fontSize = 24.sp) }
+                    TextButton(onClick = { picker.launch("*/*") }, enabled = !iBlocked && !blockedMe) { Ico("attach", 24.dp, colors.onSurfaceVariant) }
+                    TextButton(onClick = { emojiPanel = !emojiPanel }) { Ico(if (emojiPanel) "close" else "smile", 24.dp, colors.onSurfaceVariant) }
                     Input(draft, { draft = it.take(4000); if (it.isNotEmpty()) Repo.typing(other) }, "Сообщение", Modifier.weight(1f), 5)
                     Spacer(Modifier.width(8.dp))
                     val ready = person != null && draft.isNotBlank() && !iBlocked && !blockedMe
@@ -1136,8 +1165,8 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         contentAlignment = Alignment.Center) {
-                        Text(if (recording) "■" else if (draft.isBlank() && editing == null) "🎤" else "➤", fontSize = 22.sp,
-                            color = if (active) colors.onPrimary else colors.onSurfaceVariant)
+                        Ico(if (recording) "stop" else if (draft.isBlank() && editing == null) "mic" else "send", 24.dp,
+                            if (active) colors.onPrimary else colors.onSurfaceVariant)
                     }
                 }
             }
@@ -1279,7 +1308,11 @@ class MainActivity : ComponentActivity() {
                 .combinedClickable(onClick = {}, onLongClick = menu)
                 .padding(horizontal = 12.dp, vertical = 7.dp)) {
                 if (sender != null) Text(sender, color = colors.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                if (m.fwd.isNotEmpty()) Text("↪ Переслано от " + m.fwd, color = colors.primary, fontSize = 12.sp)
+                if (m.fwd.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Ico("forward", 14.dp, colors.primary)
+                    Spacer(Modifier.width(4.dp))
+                    Text("Переслано от " + m.fwd, color = colors.primary, fontSize = 12.sp)
+                }
                 if (m.replyText.isNotEmpty()) Column(Modifier.padding(vertical = 3.dp)
                     .background(colors.primary.copy(alpha = 0.12f), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 4.dp)) {
                     Text(m.replyName, color = colors.primary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
@@ -1288,27 +1321,29 @@ class MainActivity : ComponentActivity() {
                 if (m.voice) Row(Modifier.clickable { togglePlay(m.url) }.padding(vertical = 4.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(40.dp).background(colors.primary, CircleShape), Alignment.Center) {
-                        Text(if (playingUrl == m.url) "⏸" else "▶", color = colors.onPrimary)
+                        Ico(if (playingUrl == m.url) "pause" else "play", 20.dp, colors.onPrimary)
                     }
                     Spacer(Modifier.width(8.dp))
-                    Text("🎤 " + "%d:%02d".format(m.dur / 60, m.dur % 60), color = textColor)
+                    Text("%d:%02d".format(m.dur / 60, m.dur % 60), color = textColor)
                 } else if (m.url.isNotEmpty()) {
-                    if (m.image) AttachedImage(m.url) else Text("📎 " + m.fname, color = colors.primary,
-                        modifier = Modifier.clickable { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(m.url))) }
-                            .padding(vertical = 4.dp))
+                    if (m.image) AttachedImage(m.url) else Row(Modifier.clickable { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(m.url))) }.padding(vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically) {
+                        Ico("file", 22.dp, colors.primary)
+                        Spacer(Modifier.width(6.dp))
+                        Text(m.fname, color = colors.primary)
+                    }
                 }
                 if (big) Text(m.text, fontSize = 64.sp)
                 else if (m.text.isNotEmpty()) Text(mentionText(m.text, colors.primary), color = textColor, fontSize = 16.sp)
                 if (m.reactions.isNotEmpty()) Text(m.reactions, fontSize = 16.sp)
-                val mark = if (!m.mine) "" else when (m.status) {
-                    "pending" -> " 🕓"
-                    "sent" -> " ✓"
-                    "delivered" -> " ✓✓"
-                    else -> " ✓✓"
-                }
                 val markColor = if (m.mine && m.status == "read") Color(0xFF39A83B) else textColor.copy(alpha = 0.55f)
-                Text((if (m.edited) "изменено " else "") + clock(m.time) + mark, fontSize = 11.sp, color = markColor,
-                    modifier = Modifier.align(Alignment.End))
+                Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
+                    Text((if (m.edited) "изменено " else "") + clock(m.time), fontSize = 11.sp, color = markColor)
+                    if (m.mine) {
+                        Spacer(Modifier.width(3.dp))
+                        Ico(when (m.status) { "pending" -> "clock"; "sent" -> "check"; else -> "check2" }, 14.dp, markColor)
+                    }
+                }
             }
         }
     }
