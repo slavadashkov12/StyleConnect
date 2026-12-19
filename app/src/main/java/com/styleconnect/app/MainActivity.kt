@@ -2,6 +2,7 @@ package com.styleconnect.app
 
 import android.content.pm.PackageManager
 import android.os.Build
+import androidx.compose.animation.core.animateFloat
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
