@@ -120,6 +120,8 @@ class MainActivity : ComponentActivity() {
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     private var profile by mutableStateOf<String?>(null)
     private var tab by mutableStateOf(0)
+    private var themeMode by mutableStateOf(0)
+    private var textScale by mutableStateOf(1f)
     private class Contact(val name: String, val phones: List<String>, val emails: List<String>)
     private var contacts by mutableStateOf<List<Contact>?>(null)
     private var contactsAllowed by mutableStateOf(false)
@@ -152,8 +154,15 @@ class MainActivity : ComponentActivity() {
             askNotifications.launch(android.Manifest.permission.POST_NOTIFICATIONS)
         contactsAllowed = checkSelfPermission(android.Manifest.permission.READ_CONTACTS) == PackageManager.PERMISSION_GRANTED
         intent.getStringExtra("open")?.let { open = it }
+        val ui = getSharedPreferences("ui", MODE_PRIVATE)
+        themeMode = ui.getInt("theme", 0)
+        textScale = ui.getFloat("scale", 1f)
         setContent {
-            MaterialTheme(colorScheme = if (isSystemInDarkTheme()) Dark else Light) {
+            val dark = themeMode == 2 || (themeMode == 0 && isSystemInDarkTheme())
+            val dens = androidx.compose.ui.platform.LocalDensity.current
+            androidx.compose.runtime.CompositionLocalProvider(androidx.compose.ui.platform.LocalDensity provides
+                androidx.compose.ui.unit.Density(dens.density, dens.fontScale * textScale)) {
+            MaterialTheme(colorScheme = if (dark) Dark else Light) {
                 Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                     val chat = open
                     LaunchedEffect(chat, Repo.step) { if (chat != null && Repo.step == Step.READY) Repo.watch(chat) }
@@ -168,6 +177,7 @@ class MainActivity : ComponentActivity() {
                         Step.READY -> Home(chat)
                     }
                 }
+            }
             }
         }
     }
@@ -534,7 +544,7 @@ class MainActivity : ComponentActivity() {
     @Composable
     private fun Tabs() {
         Column(Modifier.fillMaxSize()) {
-            Box(Modifier.weight(1f)) { when (tab) { 0 -> Chats(); 1 -> Contacts(); else -> Settings() } }
+            Box(Modifier.weight(1f)) { when (tab) { 0 -> Chats(); 1 -> Contacts(); 2 -> Settings(); else -> ProfileTab() } }
             NavigationBar(containerColor = MaterialTheme.colorScheme.surface) {
                 NavigationBarItem(selected = tab == 0, onClick = { tab = 0; Repo.info = "" },
                     icon = { Ico("chat", 24.dp) }, label = { Text("Чаты") })
@@ -542,6 +552,8 @@ class MainActivity : ComponentActivity() {
                     icon = { Ico("contacts", 24.dp) }, label = { Text("Контакты") })
                 NavigationBarItem(selected = tab == 2, onClick = { tab = 2; Repo.info = "" },
                     icon = { Ico("settings", 24.dp) }, label = { Text("Настройки") })
+                NavigationBarItem(selected = tab == 3, onClick = { tab = 3; Repo.info = "" },
+                    icon = { Ico("user", 24.dp) }, label = { Text("Профиль") })
             }
         }
     }
@@ -659,6 +671,7 @@ class MainActivity : ComponentActivity() {
             }
             if (person != null) Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (person.bio.isNotEmpty()) InfoRow("О себе", person.bio)
+                if (person.bday.isNotEmpty()) InfoRow("День рождения", person.bday)
                 InfoRow("Имя пользователя (нажмите, чтобы скопировать)", "@" + person.handle) {
                     clipboard.setText(AnnotatedString("@" + person.handle))
                 }
@@ -771,11 +784,142 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun SetHeader(t: String) =
+        Text(t, Modifier.padding(start = 20.dp, top = 18.dp, bottom = 4.dp), color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+
+    @Composable
+    private fun SetRow(icon: String, title: String, sub: String = "", danger: Boolean = false, onClick: () -> Unit) {
+        val c = if (danger) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface
+        Row(Modifier.fillMaxWidth().clickable { onClick() }.padding(horizontal = 20.dp, vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Ico(icon, 24.dp, if (danger) c else MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.width(18.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, color = c, fontSize = 16.sp)
+                if (sub.isNotEmpty()) Text(sub, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
+
+    @Composable
+    private fun SetSwitch(title: String, sub: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+        Row(Modifier.fillMaxWidth().clickable { onChange(!checked) }.padding(horizontal = 20.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(title, fontSize = 16.sp)
+                if (sub.isNotEmpty()) Text(sub, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Switch(checked = checked, onCheckedChange = onChange)
+        }
+    }
+
+    private fun saveUi() {
+        getSharedPreferences("ui", MODE_PRIVATE).edit().putInt("theme", themeMode).putFloat("scale", textScale).apply()
+    }
+
+    @Composable
     private fun Settings() {
+        var page by remember { mutableStateOf("") }
+        val colors = MaterialTheme.colorScheme
+        BackHandler(enabled = page != "") { page = "" }
+        Column(Modifier.fillMaxSize().statusBarsPadding()) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (page != "") TextButton(onClick = { page = "" }) { Ico("back", 24.dp) } else Spacer(Modifier.width(12.dp))
+                Text(when (page) {
+                    "notif" -> "Уведомления и звук"; "privacy" -> "Конфиденциальность"; "chat" -> "Настройки чатов"
+                    "data" -> "Данные и память"; "about" -> "О приложении"; "blocked" -> "Заблокированные"; else -> "Настройки"
+                }, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+            }
+            Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState())) {
+                when (page) {
+                    "notif" -> {
+                        Text(Repo.pushStatus, Modifier.padding(20.dp), color = colors.onSurfaceVariant)
+                        SetRow("bell", "Включить уведомления заново", "Если сообщения перестали приходить") { Repo.registerPush() }
+                        SetRow("settings", "Системные настройки уведомлений", "Звук, вибрация, баннеры") {
+                            try {
+                                startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                                    .putExtra(android.provider.Settings.EXTRA_APP_PACKAGE, packageName))
+                            } catch (_: Exception) { }
+                        }
+                        Text("Отключить звук отдельного чата или группы можно в его меню ⋮.", Modifier.padding(20.dp), fontSize = 13.sp, color = colors.onSurfaceVariant)
+                    }
+                    "privacy" -> {
+                        SetHeader("Кто видит мои данные")
+                        SetSwitch("Скрывать «был(а) в сети»", "Остальные увидят «был(а) недавно»", Repo.hideSeen) { Repo.changeHideSeen(it) }
+                        SetSwitch("Скрывать фото профиля", "Другие увидят только букву вместо фото", Repo.hideAvatar) { Repo.setFlag("hideAvatar", it) }
+                        SetSwitch("Скрывать дату рождения", "Она не будет видна в вашем профиле", Repo.hideBirthday) { Repo.setFlag("hideBirthday", it) }
+                        SetHeader("Сообщения")
+                        SetSwitch("Не отправлять отчёт о прочтении", "Собеседники не увидят, что вы прочитали сообщение", Repo.noRead) { Repo.setFlag("noRead", it) }
+                        SetSwitch("Не показывать, что я печатаю", "", Repo.noTyping) { Repo.setFlag("noTyping", it) }
+                        SetHeader("Безопасность")
+                        SetRow("block", "Заблокированные", (Repo.me?.blocked?.size ?: 0).toString()) { page = "blocked" }
+                    }
+                    "blocked" -> {
+                        val list = Repo.me?.blocked.orEmpty()
+                        LaunchedEffect(list) { list.forEach { Repo.peek(it) } }
+                        if (list.isEmpty()) Text("Нет заблокированных", Modifier.padding(20.dp), color = colors.onSurfaceVariant)
+                        list.forEach { uid ->
+                            Row(Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(Repo.person(uid)?.name ?: uid.take(6), Modifier.weight(1f), fontSize = 16.sp)
+                                TextButton(onClick = { Repo.block(uid, false) }) { Text("Разблокировать") }
+                            }
+                        }
+                    }
+                    "chat" -> {
+                        SetHeader("Тема")
+                        listOf("Как в системе", "Светлая", "Тёмная").forEachIndexed { n, label ->
+                            Row(Modifier.fillMaxWidth().clickable { themeMode = n; saveUi() }.padding(horizontal = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                RadioButton(selected = themeMode == n, onClick = { themeMode = n; saveUi() })
+                                Text(label, fontSize = 16.sp)
+                            }
+                        }
+                        SetHeader("Размер текста")
+                        Slider(value = textScale, onValueChange = { textScale = (Math.round(it * 20) / 20f) }, onValueChangeFinished = { saveUi() },
+                            valueRange = 0.85f..1.3f, modifier = Modifier.padding(horizontal = 20.dp))
+                        Text("Так будет выглядеть текст в приложении (" + (textScale * 100).toInt() + "%)", Modifier.padding(horizontal = 20.dp), color = colors.onSurfaceVariant)
+                    }
+                    "data" -> {
+                        SetRow("trash", "Очистить кэш", "Временные файлы и скачанные обновления") {
+                            cacheDir.listFiles()?.forEach { it.deleteRecursively() }
+                            bitmaps.evictAll()
+                            android.widget.Toast.makeText(this@MainActivity, "Кэш очищен", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                        Text("Фото, файлы и голосовые хранятся на сервере, на телефон они загружаются при просмотре.", Modifier.padding(20.dp), fontSize = 13.sp, color = colors.onSurfaceVariant)
+                    }
+                    "about" -> {
+                        Column(Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                            Image(androidx.compose.ui.res.painterResource(R.drawable.logo), null, Modifier.size(88.dp).clip(RoundedCornerShape(20.dp)))
+                            Spacer(Modifier.height(10.dp))
+                            Text("StyleConnect", fontSize = 22.sp, fontWeight = FontWeight.Bold)
+                            Text("Сборка № " + currentVersion(), color = colors.onSurfaceVariant)
+                        }
+                        SetRow("download", "Проверить обновления") {
+                            updateChecked = 0L; checkUpdate()
+                            android.widget.Toast.makeText(this@MainActivity, "Проверяю обновления…", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                        Text("Сообщения хранятся на сервере проекта в открытом виде, и владелец проекта технически может их прочитать.", Modifier.padding(20.dp), fontSize = 13.sp, color = colors.onSurfaceVariant)
+                    }
+                    else -> {
+                        SetRow("bell", "Уведомления и звук", "Push, системные настройки") { page = "notif" }
+                        SetRow("lock", "Конфиденциальность", "Был(а) в сети, фото, прочтение, блокировки") { page = "privacy" }
+                        SetRow("chat", "Настройки чатов", "Тема, размер текста") { page = "chat" }
+                        SetRow("download", "Данные и память", "Кэш") { page = "data" }
+                        SetRow("info", "О приложении", "Сборка № " + currentVersion()) { page = "about" }
+                        HorizontalDivider(Modifier.padding(vertical = 8.dp))
+                        SetRow("logout", "Выйти", danger = true) {
+                            tab = 0; open = null; profile = null; contacts = null; registered.clear(); Repo.signOut()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun ProfileTab() {
         val me = Repo.me ?: return
         var name by remember(me) { mutableStateOf(me.name) }
         var handle by remember(me) { mutableStateOf(me.handle) }
         var bio by remember(me) { mutableStateOf(me.bio) }
+        var bday by remember(me) { mutableStateOf(me.bday) }
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
             if (uri != null) {
                 if (!Cloud.ready) Repo.info = "Загрузка фото пока не настроена"
@@ -799,23 +943,13 @@ class MainActivity : ComponentActivity() {
             }
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
                 horizontalAlignment = Alignment.CenterHorizontally) {
-                Text("Профиль", Modifier.fillMaxWidth(), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                Text("О вас", Modifier.fillMaxWidth(), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                 Field(name, { name = it.take(60) }, "Имя")
                 Field(handle, { handle = it.take(21) }, "@имя")
                 Field(bio, { bio = it.take(140) }, "О себе")
-                Main("Сохранить", name.isNotBlank() && handle.isNotBlank()) { Repo.updateProfile(name, handle, bio) }
-                Text("Уведомления", Modifier.fillMaxWidth(), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                Text(Repo.pushStatus, textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton(onClick = { Repo.registerPush() }) { Text("Включить уведомления заново") }
-                Text("Конфиденциальность", Modifier.fillMaxWidth(), fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                TextButton(onClick = { Repo.changeHideSeen(!Repo.hideSeen) }) {
-                    Text("Скрывать «был(а) в сети»: " + (if (Repo.hideSeen) "да" else "нет"))
-                }
-                Text("Сборка № " + currentVersion(), textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Field(bday, { bday = it.take(10) }, "Дата рождения (ДД.ММ.ГГГГ)")
+                Main("Сохранить", name.isNotBlank() && handle.isNotBlank()) { Repo.updateProfile(name, handle, bio, bday) }
                 if (Repo.info.isNotEmpty()) Text(Repo.info, textAlign = TextAlign.Center)
-                TextButton(onClick = { tab = 0; open = null; profile = null; contacts = null; registered.clear(); Repo.signOut() }) {
-                    Text("Выйти", color = MaterialTheme.colorScheme.error)
-                }
             }
         }
     }
@@ -1025,7 +1159,7 @@ class MainActivity : ComponentActivity() {
             .filter { !searching || needle.isBlank() || it.text.contains(needle.trim(), ignoreCase = true) }.asReversed()
         val mutedHere = other in Repo.muted
         val colors = MaterialTheme.colorScheme
-        val wallpaper = if (isSystemInDarkTheme()) Color(0xFF0E1621) else Color(0xFFD6E4C9)
+        val wallpaper = if (themeMode == 2 || (themeMode == 0 && isSystemInDarkTheme())) Color(0xFF0E1621) else Color(0xFFD6E4C9)
         BackHandler { open = null }
         Column(Modifier.fillMaxSize().background(wallpaper).imePadding()) {
             Bar {

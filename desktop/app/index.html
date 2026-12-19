@@ -7,6 +7,10 @@
 <style>
 :root{--bg:#fff;--panel:#fff;--text:#111418;--muted:#7b858f;--accent:#0a6cff;--mine:#d9e9ff;--other:#fff;--line:#e8eaed;--wall:#e7eef8;--input:#f1f3f5;--danger:#e53935}
 @media(prefers-color-scheme:dark){:root{--bg:#17212b;--panel:#1f2c38;--text:#f2f5f7;--muted:#8c9dad;--accent:#3d9bff;--mine:#1f4f9a;--other:#1f2c38;--line:#2a3947;--wall:#0e1621;--input:#2a3947}}
+:root[data-theme=light]{--bg:#fff;--panel:#fff;--text:#111418;--muted:#7b858f;--accent:#0a6cff;--mine:#d9e9ff;--other:#fff;--line:#e8eaed;--wall:#e7eef8;--input:#f1f3f5}
+:root[data-theme=dark]{--bg:#17212b;--panel:#1f2c38;--text:#f2f5f7;--muted:#8c9dad;--accent:#3d9bff;--mine:#1f4f9a;--other:#1f2c38;--line:#2a3947;--wall:#0e1621;--input:#2a3947}
+.stabs{display:flex;flex-wrap:wrap;gap:6px}.stabs button{border:0;border-radius:16px;padding:6px 12px;background:var(--input);color:var(--text)}.stabs button.on{background:var(--accent);color:#fff}
+.sw{display:flex;align-items:center;gap:10px;cursor:pointer}.sw small{display:block;color:var(--muted)}
 *{box-sizing:border-box}html,body{height:100%;margin:0}
 body{font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);overflow:hidden}
 button{font:inherit;cursor:pointer}a{color:var(--accent)}

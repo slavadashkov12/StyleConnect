@@ -24,7 +24,7 @@ enum class Step { LOADING, SIGNED_OUT, PROFILE, READY }
 data class Person(val uid: String, val name: String, val handle: String, val key: String, val keyChanged: Boolean, val bio: String = "",
     val seen: Long = 0L, val blocked: List<String> = emptyList(),
     val avatar: String = "", val group: Boolean = false,
-    val members: List<String> = emptyList(), val admins: List<String> = emptyList(), val hid: Boolean = false)
+    val members: List<String> = emptyList(), val admins: List<String> = emptyList(), val hid: Boolean = false, val bday: String = "")
 
 /** status: pending, sent, delivered or read */
 data class Message(val id: String, val text: String, val mine: Boolean, val time: Long, val status: String,
@@ -50,6 +50,10 @@ object Repo {
     /** Chats (uid or group id) with notifications switched off, and when each history was cleared. Stored in the user document. */
     var muted by mutableStateOf(setOf<String>())
     var hideSeen by mutableStateOf(false)
+    var hideAvatar by mutableStateOf(false)
+    var hideBirthday by mutableStateOf(false)
+    var noRead by mutableStateOf(false)
+    var noTyping by mutableStateOf(false)
     /** When each group was last read (time of its last message), stored in the user document. */
     val gread = mutableStateMapOf<String, Long>()
     private var greadLoaded = false
@@ -127,23 +131,25 @@ object Repo {
             .addOnFailureListener { busy = false; info = "Это @имя занято или нет доступа" }
     }
 
-    fun updateProfile(name: String, handle: String, bio: String) {
+    fun updateProfile(name: String, handle: String, bio: String, birthday: String = "") {
         val old = me ?: return
         val nick = handle.trim().removePrefix("@").lowercase()
         if (name.isBlank()) { info = "Введите имя"; return }
         if (!nick.matches(Regex("[a-z0-9_]{3,20}"))) { info = "@имя: 3–20 латинских букв, цифр или _"; return }
+        val bd = birthday.trim()
+        if (bd.isNotEmpty() && !bd.matches(Regex("(0[1-9]|[12][0-9]|3[01])\\.(0[1-9]|1[0-2])\\.(19|20)[0-9]{2}"))) { info = "Дата рождения: ДД.ММ.ГГГГ"; return }
         busy = true; info = ""
         val newName = name.trim().take(60)
         val newBio = bio.trim().take(140)
         val batch = db.batch()
         batch.update(db.collection("users").document(old.uid),
-            mapOf<String, Any>("name" to newName, "handle" to nick, "bio" to newBio))
+            mapOf<String, Any>("name" to newName, "handle" to nick, "bio" to newBio, "birthday" to bd))
         if (nick != old.handle) {
             batch.delete(db.collection("handles").document(old.handle))
             batch.set(db.collection("handles").document(nick), mapOf("uid" to old.uid))
         }
         batch.commit()
-            .addOnSuccessListener { busy = false; me = old.copy(name = newName, handle = nick, bio = newBio); info = "Сохранено" }
+            .addOnSuccessListener { busy = false; me = old.copy(name = newName, handle = nick, bio = newBio, bday = bd); info = "Сохранено" }
             .addOnFailureListener { busy = false; info = "Не сохранено: @имя занято или нет доступа" }
     }
 
@@ -154,7 +160,7 @@ object Repo {
         if (doc.getString("key") != keys.publicKey) doc.reference.update("key", keys.publicKey)
         me = Person(uid, doc.getString("name").orEmpty(), doc.getString("handle").orEmpty(), keys.publicKey, false, doc.getString("bio").orEmpty(),
             0L, (doc.get("blocked") as? List<*>).orEmpty().filterIsInstance<String>(),
-            doc.getString("avatar").orEmpty())
+            doc.getString("avatar").orEmpty(), bday = doc.getString("birthday").orEmpty())
         step = Step.READY
         watch(uid)
         registerPush()
@@ -162,6 +168,10 @@ object Repo {
             if (d == null || !d.exists()) return@addSnapshotListener
             muted = (d.get("muted") as? List<*>).orEmpty().filterIsInstance<String>().toSet()
             hideSeen = d.getBoolean("hideSeen") == true
+            hideAvatar = d.getBoolean("hideAvatar") == true
+            hideBirthday = d.getBoolean("hideBirthday") == true
+            noRead = d.getBoolean("noRead") == true
+            noTyping = d.getBoolean("noTyping") == true
             (d.get("gread") as? Map<*, *>)?.forEach { (k, v) -> if (k is String && v is Number) gread[k] = v.toLong() }
             greadLoaded = true
             val map = d.get("cleared") as? Map<*, *>
@@ -240,7 +250,8 @@ object Repo {
             if (doc == null || !doc.exists()) return@addSnapshotListener
             names[uid] = Person(uid, doc.getString("name").orEmpty(), doc.getString("handle").orEmpty(),
                 doc.getString("key").orEmpty(), false, doc.getString("bio").orEmpty(),
-                doc.getTimestamp("seen")?.toDate()?.time ?: 0L, emptyList(), doc.getString("avatar").orEmpty(), hid = doc.getBoolean("hideSeen") == true)
+                doc.getTimestamp("seen")?.toDate()?.time ?: 0L, emptyList(), if (doc.getBoolean("hideAvatar") == true) "" else doc.getString("avatar").orEmpty(), hid = doc.getBoolean("hideSeen") == true,
+                bday = if (doc.getBoolean("hideBirthday") == true) "" else doc.getString("birthday").orEmpty())
         }
     }
 
@@ -293,7 +304,8 @@ object Repo {
                 doc.getString("handle").orEmpty(), key, !self && first != null && first != key,
                 doc.getString("bio").orEmpty(), doc.getTimestamp("seen")?.toDate()?.time ?: 0L,
                 (doc.get("blocked") as? List<*>).orEmpty().filterIsInstance<String>(),
-                doc.getString("avatar").orEmpty(), hid = doc.getBoolean("hideSeen") == true)
+                if (doc.getBoolean("hideAvatar") == true) "" else doc.getString("avatar").orEmpty(), hid = doc.getBoolean("hideSeen") == true,
+                bday = if (doc.getBoolean("hideBirthday") == true) "" else doc.getString("birthday").orEmpty())
             decrypt(other)
         }
         val list = db.collection("chats").document(chat).collection("messages").orderBy("time").limitToLast(100)
@@ -378,6 +390,12 @@ object Repo {
             .addOnFailureListener { info = "Ссылка недействительна или устарела" }
     }
 
+    fun setFlag(field: String, on: Boolean) {
+        val uid = me?.uid ?: return
+        when (field) { "hideAvatar" -> hideAvatar = on; "hideBirthday" -> hideBirthday = on; "noRead" -> noRead = on; "noTyping" -> noTyping = on }
+        db.collection("users").document(uid).update(field, on).addOnFailureListener { fail(it) }
+    }
+
     fun changeHideSeen(on: Boolean) {
         val uid = me?.uid ?: return
         hideSeen = on
@@ -415,7 +433,7 @@ object Repo {
     private fun mark(other: String) {
         if (isGroup(other)) return
         val uid = me?.uid ?: return
-        val next = if (viewing == other) "read" else "delivered"
+        val next = if (viewing == other && !noRead) "read" else "delivered"
         raw[other].orEmpty().forEach { d ->
             val status = d.getString("status")
             if (d.getString("from") != uid && status != "read" && status != next) d.reference.update("status", next)
@@ -494,7 +512,7 @@ object Repo {
     fun typing(other: String) {
         val uid = me?.uid ?: return
         val now = System.currentTimeMillis()
-        if (now - lastTyping < 3000 || other == uid || isGroup(other)) return
+        if (now - lastTyping < 3000 || other == uid || isGroup(other) || noTyping) return
         lastTyping = now
         val chat = chatId(other)
         db.collection("chats").document(chat)

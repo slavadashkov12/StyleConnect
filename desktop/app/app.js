@@ -31,6 +31,14 @@ let stops = [], userStops = new Map(), offMsgs = null, curDocs = [], pinger = nu
 let pins = new Set(JSON.parse(localStorage.getItem("pins") || "[]"));
 let editing = null, pendingOpen = null, lastTyping = 0, rec = null, notified = new Set();
 
+const applyUi = () => {
+  try {
+    const th = localStorage.getItem("sc.theme") || "auto";
+    if (th === "auto") document.documentElement.removeAttribute("data-theme"); else document.documentElement.dataset.theme = th;
+    document.body.style.zoom = localStorage.getItem("sc.scale") || "1";
+  } catch (e) {}
+};
+applyUi();
 const show = (id) => ["splash", "login", "profile", "app"].forEach((x) => $(x).classList.toggle("hidden", x !== id));
 const ms = (ts) => (ts && ts.toMillis ? ts.toMillis() : 0);
 const hhmm = (t) => t ? new Date(t).toLocaleTimeString("ru", { hour: "2-digit", minute: "2-digit" }) : "";
@@ -160,7 +168,8 @@ function watchUser(uid) {
   if (userStops.has(uid)) return;
   userStops.set(uid, onSnapshot(doc(db, "users", uid), (d) => {
     if (!d.exists()) return;
-    users.set(uid, d.data());
+    const d0 = d.data();
+    users.set(uid, uid === me.uid ? d0 : { ...d0, avatar: d0.hideAvatar ? "" : d0.avatar, birthday: d0.hideBirthday ? "" : d0.birthday });
     if (uid === me.uid) { me = { uid, ...d.data() }; renderMe(); chats.forEach(refreshPreview); if (current) renderMsgs(); }
     renderList(); renderHead(); renderBar();
   }, () => {}));
@@ -361,17 +370,53 @@ function modal(title, body, buttons) {
   modalEl.querySelector("input,textarea")?.focus();
 }
 
-function settingsDialog() {
-  const cb = h("input", { type: "checkbox" });
-  cb.checked = !!mineDoc().hideSeen;
-  cb.onchange = () => updateDoc(doc(db, "users", me.uid), cb.checked ? { hideSeen: true, seen: deleteField() } : { hideSeen: false, seen: serverTimestamp() }).catch((x) => note("Не удалось: " + x.code));
-  modal("Настройки", h("div", { class: "col" },
-    h("div", { class: "sec" }, "Конфиденциальность"),
-    h("label", { class: "row" }, cb, " Скрывать «был(а) в сети»"),
-    h("div", { class: "sec" }, "Уведомления"),
-    h("div", {}, ico("bell", 16), " Push на телефон: " + (PUSH_URL.startsWith("http") ? "включён" : "выключен")),
-    h("div", { class: "sec" }, "О приложении"),
-    h("div", {}, "Сборка № " + (appNum || "(сайт)") + " · версия " + (appVer || "—"))), [["Закрыть", closeModal, true]]);
+function settingsDialog(page = "privacy") {
+  const body = h("div", { class: "col" });
+  const flag = (field, title, sub) => {
+    const cb = h("input", { type: "checkbox" }); cb.checked = !!mineDoc()[field];
+    cb.onchange = () => updateDoc(doc(db, "users", me.uid), field === "hideSeen"
+      ? (cb.checked ? { hideSeen: true, seen: deleteField() } : { hideSeen: false, seen: serverTimestamp() })
+      : { [field]: cb.checked }).catch((x) => note("Не удалось: " + x.code));
+    return h("label", { class: "sw" }, cb, h("div", {}, title, sub ? h("small", {}, sub) : null));
+  };
+  const pages = {
+    notif: ["Уведомления", () => [
+      h("div", {}, ico("bell", 16), " Push на телефон: " + (PUSH_URL.startsWith("http") ? "включён" : "выключен")),
+      h("small", { class: "mut" }, "Отключить звук отдельного чата можно в его меню ⋮.")]],
+    privacy: ["Конфиденциальность", () => [
+      h("div", { class: "sec" }, "Кто видит мои данные"),
+      flag("hideSeen", "Скрывать «был(а) в сети»", "Остальные увидят «был(а) недавно»"),
+      flag("hideAvatar", "Скрывать фото профиля", "Другие увидят только букву"),
+      flag("hideBirthday", "Скрывать дату рождения"),
+      h("div", { class: "sec" }, "Сообщения"),
+      flag("noRead", "Не отправлять отчёт о прочтении", "Собеседники не увидят, что вы прочитали"),
+      flag("noTyping", "Не показывать, что я печатаю"),
+      h("div", { class: "sec" }, "Заблокированные"),
+      ...((mineDoc().blocked || []).length ? (mineDoc().blocked || []).map((uid) => { watchUser(uid); return h("div", { class: "row" }, h("span", { style: "flex:1" }, users.get(uid)?.name || uid.slice(0, 6)),
+        h("button", { class: "btn ghost", onclick: () => { block(uid, false); setTimeout(() => settingsDialog("privacy"), 400); } }, "Разблокировать")); })
+        : [h("small", { class: "mut" }, "Нет заблокированных")])]],
+    chat: ["Чаты", () => {
+      const th = localStorage.getItem("sc.theme") || "auto", sc = Number(localStorage.getItem("sc.scale") || 1);
+      const sel = h("select", { class: "f" }, [["auto", "Как в системе"], ["light", "Светлая"], ["dark", "Тёмная"]].map(([v, l]) => h("option", { value: v, selected: v === th }, l)));
+      sel.onchange = () => { localStorage.setItem("sc.theme", sel.value); applyUi(); };
+      const rng = h("input", { type: "range", min: "0.85", max: "1.3", step: "0.05", value: String(sc) });
+      const lab = h("small", { class: "mut" }, "Размер: " + Math.round(sc * 100) + "%");
+      rng.oninput = () => { localStorage.setItem("sc.scale", rng.value); applyUi(); lab.textContent = "Размер: " + Math.round(rng.value * 100) + "%"; };
+      return [h("div", { class: "sec" }, "Тема"), sel, h("div", { class: "sec" }, "Размер интерфейса"), rng, lab];
+    }],
+    about: ["О приложении", () => [
+      h("div", { style: "text-align:center" }, h("img", { src: "logo.png", style: "width:80px;border-radius:18px" }), h("h3", { style: "margin:6px 0" }, "StyleConnect"),
+        h("div", { class: "mut" }, "Сборка № " + (appNum || "(сайт)") + " · версия " + (appVer || "—"))),
+      h("button", { class: "btn ghost", onclick: () => { note("Проверяю обновления…"); checkUpdate(); } }, "Проверить обновления"),
+      h("small", { class: "mut" }, "Сообщения хранятся на сервере проекта в открытом виде, и владелец проекта технически может их прочитать.")]],
+  };
+  const render = () => {
+    body.innerHTML = "";
+    body.append(h("div", { class: "stabs" }, Object.entries(pages).map(([k, [t]]) => h("button", { class: k === page ? "on" : "", onclick: () => { page = k; render(); } }, t))));
+    body.append(...pages[page][1]());
+  };
+  render();
+  modal("Настройки", body, [["Закрыть", closeModal, true]]);
 }
 function newGroup() {
   const name = h("input", { class: "f", placeholder: "Название группы", maxlength: "60" });
@@ -405,6 +450,7 @@ function editProfile() {
   const name = h("input", { class: "f", value: u.name, maxlength: "60", placeholder: "Имя" });
   const nick = h("input", { class: "f", value: "@" + u.handle, maxlength: "21", placeholder: "@имя" });
   const bio = h("textarea", { class: "f", rows: "3", maxlength: "200", placeholder: "О себе" }); bio.value = u.bio || "";
+  const bday = h("input", { class: "f", value: u.birthday || "", maxlength: "10", placeholder: "Дата рождения (ДД.ММ.ГГГГ)" });
   const pic = av(u.name, u.avatar, 96); pic.classList.add("click");
   const file = h("input", { type: "file", accept: "image/*", class: "hidden" });
   const err = h("div", { class: "err" });
@@ -414,15 +460,17 @@ function editProfile() {
     try { const url = await uploadFile(f, f.name); await updateDoc(doc(db, "users", me.uid), { avatar: url }); paint(pic, u.name, url); err.textContent = ""; }
     catch (e) { err.textContent = "Не удалось: " + (e.code || e.message); }
   };
-  modal("Мой профиль", h("div", { class: "col" }, h("div", { style: "align-self:center" }, pic, file), h("small", { class: "mut", style: "text-align:center" }, "Нажмите на фото, чтобы сменить"), name, nick, bio, err), [
+  modal("Мой профиль", h("div", { class: "col" }, h("div", { style: "align-self:center" }, pic, file), h("small", { class: "mut", style: "text-align:center" }, "Нажмите на фото, чтобы сменить"), name, nick, bio, bday, err), [
     ["Отмена", closeModal],
     ["Сохранить", async () => {
       const n = name.value.trim(), hd = nick.value.trim().replace(/^@/, "").toLowerCase();
       if (!n) return (err.textContent = "Введите имя");
       if (!/^[a-z0-9_]{3,20}$/.test(hd)) return (err.textContent = "@имя: 3–20 латинских букв, цифр или _");
+      const bd = bday.value.trim();
+      if (bd && !/^(0[1-9]|[12][0-9]|3[01])\.(0[1-9]|1[0-2])\.(19|20)[0-9]{2}$/.test(bd)) return (err.textContent = "Дата рождения: ДД.ММ.ГГГГ");
       try {
         const b = writeBatch(db);
-        b.update(doc(db, "users", me.uid), { name: n.slice(0, 60), handle: hd, bio: bio.value.trim().slice(0, 200) });
+        b.update(doc(db, "users", me.uid), { name: n.slice(0, 60), handle: hd, bio: bio.value.trim().slice(0, 200), birthday: bd });
         if (hd !== u.handle) { b.delete(doc(db, "handles", u.handle)); b.set(doc(db, "handles", hd), { uid: me.uid }); }
         await b.commit(); closeModal();
       } catch (e) { err.textContent = "Это @имя занято или нет доступа"; }
@@ -605,7 +653,7 @@ function markRead() {
     if (t && c.gset !== t && t > ((mineDoc().gread || {})[c.id] || 0)) { c.gset = t; updateDoc(doc(db, "users", me.uid), { ["gread." + c.id]: t }).catch(() => {}); }
     return;
   }
-  curDocs.forEach((d) => { const m = d.data(); if (m.from !== me.uid && m.status !== "read" && !d.metadata.hasPendingWrites) updateDoc(d.ref, { status: "read" }).catch(() => {}); });
+  curDocs.forEach((d) => { const m = d.data(); if (!mineDoc().noRead && m.from !== me.uid && m.status !== "read" && !d.metadata.hasPendingWrites) updateDoc(d.ref, { status: "read" }).catch(() => {}); });
 }
 window.addEventListener("focus", markRead);
 
@@ -692,7 +740,7 @@ $("text").onkeydown = (e) => { if (e.key === "Enter" && !e.shiftKey) { e.prevent
 const grow = () => { const t = $("text"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 140) + "px"; };
 $("text").oninput = () => {
   grow(); const c = cur();
-  if (!c || c.group || c.other === me.uid || Date.now() - lastTyping < 3000) return;
+  if (!c || c.group || c.other === me.uid || mineDoc().noTyping || Date.now() - lastTyping < 3000) return;
   lastTyping = Date.now();
   setDoc(doc(db, "chats", c.id), { members: c.id.split("_"), typing: { [me.uid]: Date.now() } }, { merge: true }).catch(() => {});
 };
@@ -780,6 +828,7 @@ function showInfo(uid) {
       h("small", { class: "mut" }, fmtSeen(u)),
       h("div", { class: "kv" }, h("small", {}, "Имя пользователя"), h("div", {}, "@" + (u.handle || ""))),
       u.bio ? h("div", { class: "kv" }, h("small", {}, "О себе"), h("div", {}, u.bio)) : null,
+      u.birthday ? h("div", { class: "kv" }, h("small", {}, "День рождения"), h("div", {}, u.birthday)) : null,
       h("div", { class: "actions" },
         h("button", { class: "btn", onclick: () => openWith(target) }, "Написать"),
         h("button", { class: "btn ghost", onclick: () => togglePin(id) }, pins.has(id) ? "Открепить" : "Закрепить"),
