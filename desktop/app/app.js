@@ -467,6 +467,7 @@ function settingsDialog(page = "privacy") {
       h("div", { class: "sec" }, "Сообщения"),
       flag("noRead", "Не отправлять отчёт о прочтении", "Собеседники не увидят, что вы прочитали"),
       flag("noTyping", "Не показывать, что я печатаю"),
+      flag("hideFwd", "Скрывать ссылку на профиль", "При пересылке ваших сообщений на имя нельзя будет нажать"),
       h("div", { class: "sec" }, "Заблокированные"),
       ...((mineDoc().blocked || []).length ? (mineDoc().blocked || []).map((uid) => { watchUser(uid); return h("div", { class: "row" }, h("span", { style: "flex:1" }, users.get(uid)?.name || uid.slice(0, 6)),
         h("button", { class: "btn ghost", onclick: () => { block(uid, false); setTimeout(() => settingsDialog("privacy"), 400); } }, "Разблокировать")); })
@@ -790,8 +791,19 @@ function renderMsgs() {
     if (t && dy !== last) { last = dy; box.append(h("div", { class: "day" }, dy)); }
     const el = h("div", { class: "m" + (mine ? " mine" : "") + (isBig(m.text) && !m.url && !m.reply && !m.fwd ? " big" : ""), "data-id": d.id });
     if (c.group && !mine) el.append(h("div", { class: "who", style: "cursor:pointer", onclick: () => showUser(m.from) }, users.get(m.from)?.name || "…"));
-    if (m.fwd) el.append(h("div", { class: "fwd" }, ico("forward", 13), " Переслано от " + m.fwd));
-    if (m.reply && m.reply.text) el.append(h("div", { class: "quote" }, h("b", {}, m.reply.name || ""), h("div", {}, m.reply.text)));
+    if (m.fwd) el.append(h("div", { class: "fwd", style: m.fwdUid ? "cursor:pointer" : "", onclick: (e) => {
+      e.stopPropagation(); if (!m.fwdUid) return;
+      if (m.fwdUid === me.uid) return showUser(me.uid);
+      watchUser(m.fwdUid);
+      setTimeout(() => { if (users.get(m.fwdUid)?.hideFwd) note("Пользователь скрыл ссылку на свой профиль", 3000); else showUser(m.fwdUid); }, 300);
+    } }, ico("forward", 13), " Переслано от " + m.fwd));
+    if (m.reply && m.reply.text) el.append(h("div", { class: "quote", style: "cursor:pointer", onclick: (e) => {
+      e.stopPropagation();
+      let t = m.reply.id ? document.querySelector(`#msgs [data-id="${m.reply.id}"]`) : null;
+      if (!t) { const hit = curDocs.find((x) => x.id !== d.id && !x.data().reply && (x.data().text || "") && m.reply.text.replace(/…$/, "").startsWith((x.data().text || "").slice(0, 40))); if (hit) t = document.querySelector(`#msgs [data-id="${hit.id}"]`); }
+      if (!t) return note("Сообщение не найдено", 2500);
+      t.scrollIntoView({ block: "center", behavior: "smooth" }); t.classList.add("flash"); setTimeout(() => t.classList.remove("flash"), 1600);
+    } }, h("b", {}, m.reply.name || ""), h("div", {}, m.reply.text)));
     if (m.url) {
       if (m.kind === "image") el.append(h("img", { src: small(m.url, 700), onclick: () => zoom(m.url) }));
       else if (m.kind === "circle") el.append(circleEl(m));
@@ -880,6 +892,8 @@ function forwardDialog(d) {
     h("div", { class: "chat", onclick: async () => {
       closeModal();
       const f = { text: m.text || "", fwd: authorName(m, from) };
+      { const fu = m.from || (from && !from.group ? from.other : ""); if (fu) f.fwdUid = fu; }
+      if (m.kind === "poll" && Array.isArray(m.opts)) { f.kind = "poll"; f.opts = m.opts; }
       if (m.url) { f.url = m.url; f.fname = m.kind === "voice" ? "voice" : (m.fname || ""); f.kind = m.kind || "file"; if (m.dur) f.dur = m.dur; }
       try { await post(f, c); note("Переслано: " + nameOf(c)); } catch (e) { note("Не переслано: " + (e.code || e.message)); }
     } }, av(nameOf(c), avatarOf(c), 36), h("div", { class: "t" }, h("b", {}, nameOf(c))))));
@@ -925,7 +939,7 @@ async function sendText() {
   }
   $("text").value = ""; grow();
   const f = { text: t };
-  if (replying) f.reply = { name: authorName(replying.data(), cur()), text: preview(replying.data()).slice(0, 100) };
+  if (replying) f.reply = { name: authorName(replying.data(), cur()), text: preview(replying.data()).slice(0, 100), id: replying.id };
   cancelReply();
   try { await post(f); const b = $("msgs"); setTimeout(() => b.scrollTo({ top: b.scrollHeight, behavior: "smooth" }), 60); } catch (e) { note("Не отправлено: " + e.code, 8000); }
 }

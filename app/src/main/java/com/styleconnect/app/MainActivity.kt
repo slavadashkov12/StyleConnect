@@ -979,6 +979,7 @@ class MainActivity : ComponentActivity() {
                         SetHeader("Сообщения")
                         SetSwitch("Не отправлять отчёт о прочтении", "Собеседники не увидят, что вы прочитали сообщение", Repo.noRead) { Repo.setFlag("noRead", it) }
                         SetSwitch("Не показывать, что я печатаю", "", Repo.noTyping) { Repo.setFlag("noTyping", it) }
+                        SetSwitch("Скрывать ссылку на профиль", "При пересылке ваших сообщений на имя нельзя будет нажать", Repo.hideFwd) { Repo.setFlag("hideFwd", it) }
                         SetHeader("Безопасность")
                         var pinDialog by remember { mutableStateOf(false) }
                         var pinText by remember { mutableStateOf("") }
@@ -1527,11 +1528,30 @@ class MainActivity : ComponentActivity() {
                 val f = history.firstOrNull()
                 if (f != null && (f.mine || listState.firstVisibleItemIndex <= 2)) listState.animateScrollToItem(0)
             }
+            var jumpReq by remember { mutableStateOf<String?>(null) }
+            var flashId by remember { mutableStateOf<String?>(null) }
+            LaunchedEffect(jumpReq) {
+                val rid = jumpReq ?: return@LaunchedEffect
+                val src = history.firstOrNull { it.id == rid }
+                val idx = history.indexOfFirst { it.id == rid }.takeIf { it >= 0 }
+                    ?: src?.let { s -> history.indexOfFirst { it.replyId.isEmpty() && it.id != s.id && it.text.isNotEmpty() && s.replyText.removeSuffix("…").startsWith(it.text.take(40)) } }?.takeIf { it >= 0 }
+                if (idx == null) {
+                    android.widget.Toast.makeText(this@MainActivity, "Сообщение не найдено", android.widget.Toast.LENGTH_SHORT).show()
+                } else {
+                    if (listState.layoutInfo.visibleItemsInfo.none { it.index == idx }) listState.animateScrollToItem(idx)
+                    flashId = history[idx].id
+                    kotlinx.coroutines.delay(1400)
+                    flashId = null
+                }
+                jumpReq = null
+            }
             LazyColumn(Modifier.weight(1f).padding(horizontal = 8.dp), state = listState, reverseLayout = true) {
                 items(history.size, key = { history[it].id }) { i ->
                     val m = history[i]
                     val older = history.getOrNull(i + 1)
-                    Column(Modifier.fillMaxWidth()) {
+                    val flashBg by androidx.compose.animation.animateColorAsState(
+                        if (flashId == m.id) colors.primary.copy(alpha = 0.28f) else Color.Transparent, label = "flash")
+                    Column(Modifier.fillMaxWidth().background(flashBg)) {
                         if (older == null || day(older.time) != day(m.time))
                             Text(day(m.time), Modifier.align(Alignment.CenterHorizontally).padding(8.dp)
                                 .background(colors.surface, CircleShape).padding(horizontal = 12.dp, vertical = 4.dp),
@@ -1562,7 +1582,8 @@ class MainActivity : ComponentActivity() {
                             }
                             Box(Modifier.offset { androidx.compose.ui.unit.IntOffset(shownDx.toInt(), 0) }) {
                                 Bubble(m, if (person?.group == true && !m.mine) (Repo.person(m.from)?.name ?: "…") else null,
-                                    onReact = { e -> Repo.react(other, m.id, e) }) { selected = m }
+                                    onReact = { e -> Repo.react(other, m.id, e) },
+                                    onReply = { jumpReq = if (m.replyId.isNotEmpty()) m.replyId else m.id }) { selected = m }
                             }
                         }
                     }
@@ -1837,7 +1858,7 @@ class MainActivity : ComponentActivity() {
 
     @OptIn(ExperimentalFoundationApi::class)
     @Composable
-    private fun Bubble(m: Message, sender: String?, onReact: (String) -> Unit = {}, menu: () -> Unit) {
+    private fun Bubble(m: Message, sender: String?, onReact: (String) -> Unit = {}, onReply: () -> Unit = {}, menu: () -> Unit) {
         val colors = MaterialTheme.colorScheme
         val shape = RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp,
             bottomStart = if (m.mine) 18.dp else 4.dp, bottomEnd = if (m.mine) 4.dp else 18.dp)
@@ -1850,13 +1871,19 @@ class MainActivity : ComponentActivity() {
                 .combinedClickable(onClick = menu, onLongClick = menu)
                 .padding(horizontal = 12.dp, vertical = 7.dp)) {
                 if (sender != null) Text(sender, color = colors.primary, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                if (m.fwd.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+                if (m.fwd.isNotEmpty()) Row(Modifier.clickable(enabled = m.fwdUid.isNotEmpty()) {
+                    val fu = m.fwdUid
+                    val hidden = if (fu == Repo.me?.uid) false else (Repo.person(fu)?.hidFwd ?: false)
+                    if (fu == Repo.me?.uid) { /* свой профиль открывается во вкладке «Профиль» */ }
+                    else if (hidden) android.widget.Toast.makeText(this@MainActivity, "Пользователь скрыл ссылку на свой профиль", android.widget.Toast.LENGTH_SHORT).show()
+                    else { Repo.peek(fu); profile = fu }
+                }, verticalAlignment = Alignment.CenterVertically) {
                     Ico("forward", 14.dp, colors.primary)
                     Spacer(Modifier.width(4.dp))
                     Text("Переслано от " + m.fwd, color = colors.primary, fontSize = 12.sp)
                 }
                 if (m.replyText.isNotEmpty()) Column(Modifier.padding(vertical = 3.dp)
-                    .background(colors.primary.copy(alpha = 0.12f), RoundedCornerShape(6.dp)).padding(horizontal = 8.dp, vertical = 4.dp)) {
+                    .background(colors.primary.copy(alpha = 0.12f), RoundedCornerShape(6.dp)).clickable { onReply() }.padding(horizontal = 8.dp, vertical = 4.dp)) {
                     Text(m.replyName, color = colors.primary, fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     Text(m.replyText, color = textColor.copy(alpha = 0.8f), fontSize = 13.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }

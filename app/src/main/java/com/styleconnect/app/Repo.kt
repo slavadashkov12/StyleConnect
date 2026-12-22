@@ -24,7 +24,7 @@ enum class Step { LOADING, SIGNED_OUT, PROFILE, READY }
 data class Person(val uid: String, val name: String, val handle: String, val key: String, val keyChanged: Boolean, val bio: String = "",
     val seen: Long = 0L, val blocked: List<String> = emptyList(),
     val avatar: String = "", val group: Boolean = false,
-    val members: List<String> = emptyList(), val admins: List<String> = emptyList(), val hid: Boolean = false, val bday: String = "", val channel: Boolean = false)
+    val members: List<String> = emptyList(), val admins: List<String> = emptyList(), val hid: Boolean = false, val bday: String = "", val channel: Boolean = false, val hidFwd: Boolean = false)
 
 /** status: pending, sent, delivered or read */
 data class Message(val id: String, val text: String, val mine: Boolean, val time: Long, val status: String,
@@ -33,7 +33,8 @@ data class Message(val id: String, val text: String, val mine: Boolean, val time
     val from: String = "", val voice: Boolean = false, val dur: Int = 0,
     val replyName: String = "", val replyText: String = "", val fwd: String = "",
     val reactMap: Map<String, Int> = emptyMap(), val myReact: String = "", val circle: Boolean = false,
-    val opts: List<String> = emptyList(), val votes: Map<String, Int> = emptyMap())
+    val opts: List<String> = emptyList(), val votes: Map<String, Int> = emptyMap(),
+    val fwdUid: String = "", val replyId: String = "")
 
 /** All Firebase work. Callbacks arrive on the main thread. */
 object Repo {
@@ -56,6 +57,7 @@ object Repo {
     var hideBirthday by mutableStateOf(false)
     var noRead by mutableStateOf(false)
     var noTyping by mutableStateOf(false)
+    var hideFwd by mutableStateOf(false)
     /** When each group was last read (time of its last message), stored in the user document. */
     val gread = mutableStateMapOf<String, Long>()
     private var greadLoaded = false
@@ -174,6 +176,7 @@ object Repo {
             hideBirthday = d.getBoolean("hideBirthday") == true
             noRead = d.getBoolean("noRead") == true
             noTyping = d.getBoolean("noTyping") == true
+            hideFwd = d.getBoolean("hideFwd") == true
             (d.get("gread") as? Map<*, *>)?.forEach { (k, v) -> if (k is String && v is Number) gread[k] = v.toLong() }
             greadLoaded = true
             val map = d.get("cleared") as? Map<*, *>
@@ -253,7 +256,8 @@ object Repo {
             names[uid] = Person(uid, doc.getString("name").orEmpty(), doc.getString("handle").orEmpty(),
                 doc.getString("key").orEmpty(), false, doc.getString("bio").orEmpty(),
                 doc.getTimestamp("seen")?.toDate()?.time ?: 0L, emptyList(), if (doc.getBoolean("hideAvatar") == true) "" else doc.getString("avatar").orEmpty(), hid = doc.getBoolean("hideSeen") == true,
-                bday = if (doc.getBoolean("hideBirthday") == true) "" else doc.getString("birthday").orEmpty())
+                bday = if (doc.getBoolean("hideBirthday") == true) "" else doc.getString("birthday").orEmpty(),
+                hidFwd = doc.getBoolean("hideFwd") == true)
         }
     }
 
@@ -307,7 +311,8 @@ object Repo {
                 doc.getString("bio").orEmpty(), doc.getTimestamp("seen")?.toDate()?.time ?: 0L,
                 (doc.get("blocked") as? List<*>).orEmpty().filterIsInstance<String>(),
                 if (doc.getBoolean("hideAvatar") == true) "" else doc.getString("avatar").orEmpty(), hid = doc.getBoolean("hideSeen") == true,
-                bday = if (doc.getBoolean("hideBirthday") == true) "" else doc.getString("birthday").orEmpty())
+                bday = if (doc.getBoolean("hideBirthday") == true) "" else doc.getString("birthday").orEmpty(),
+                hidFwd = doc.getBoolean("hideFwd") == true)
             decrypt(other)
         }
         val list = db.collection("chats").document(chat).collection("messages").orderBy("time").limitToLast(100)
@@ -394,7 +399,7 @@ object Repo {
 
     fun setFlag(field: String, on: Boolean) {
         val uid = me?.uid ?: return
-        when (field) { "hideAvatar" -> hideAvatar = on; "hideBirthday" -> hideBirthday = on; "noRead" -> noRead = on; "noTyping" -> noTyping = on }
+        when (field) { "hideAvatar" -> hideAvatar = on; "hideBirthday" -> hideBirthday = on; "noRead" -> noRead = on; "noTyping" -> noTyping = on; "hideFwd" -> hideFwd = on }
         db.collection("users").document(uid).update(field, on).addOnFailureListener { fail(it) }
     }
 
@@ -433,7 +438,8 @@ object Repo {
                 reply?.get("name") as? String ?: "", reply?.get("text") as? String ?: "", d.getString("fwd").orEmpty(),
                 counts, myReact, d.getString("kind") == "circle",
                 (d.get("opts") as? List<*>)?.filterIsInstance<String>().orEmpty(),
-                (d.get("votes") as? Map<*, *>)?.entries?.mapNotNull { e -> (e.key as? String)?.let { it to ((e.value as? Number)?.toInt() ?: -1) } }?.toMap().orEmpty())
+                (d.get("votes") as? Map<*, *>)?.entries?.mapNotNull { e -> (e.key as? String)?.let { it to ((e.value as? Number)?.toInt() ?: -1) } }?.toMap().orEmpty(),
+                d.getString("fwdUid").orEmpty(), reply?.get("id") as? String ?: "")
         }
     }
 
@@ -473,7 +479,7 @@ object Repo {
         if (me == null) return false
         val fields = HashMap<String, Any>()
         fields["text"] = text
-        if (reply != null) fields["reply"] = mapOf("name" to authorOf(reply, other), "text" to previewText(reply))
+        if (reply != null) fields["reply"] = mapOf("name" to authorOf(reply, other), "text" to previewText(reply), "id" to reply.id)
         post(other, fields)
         return true
     }
@@ -495,6 +501,8 @@ object Repo {
         val fields = HashMap<String, Any>()
         fields["text"] = m.text
         fields["fwd"] = authorOf(m, chat)
+        (if (m.mine) me?.uid else m.from.ifEmpty { chat })?.let { if (!isGroup(it)) fields["fwdUid"] = it }
+        if (m.opts.isNotEmpty()) { fields["kind"] = "poll"; fields["opts"] = m.opts }
         if (m.url.isNotEmpty()) {
             fields["url"] = m.url
             fields["fname"] = if (m.voice) "voice" else m.fname
