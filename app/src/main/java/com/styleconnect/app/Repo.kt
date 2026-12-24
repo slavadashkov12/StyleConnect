@@ -296,6 +296,17 @@ object Repo {
             .addOnFailureListener { fail(it) }
     }
 
+    /** Owner only: removes the messages (best effort, the latest 500) and then the group itself. */
+    fun deleteGroup(gid: String) {
+        if (!isOwner(gid)) { info = "Удалить может только владелец"; return }
+        val g = db.collection("groups").document(gid)
+        g.collection("messages").limit(500).get().addOnCompleteListener { t ->
+            val batch = db.batch()
+            t.result?.documents?.forEach { batch.delete(it.reference) }
+            batch.commit().addOnCompleteListener { g.delete().addOnFailureListener { fail(it) } }
+        }
+    }
+
     fun leaveGroup(gid: String): Boolean {
         val uid = me?.uid ?: return false
         if (people[gid]?.owner == uid) { info = "Сначала передайте владение другому участнику"; return false }

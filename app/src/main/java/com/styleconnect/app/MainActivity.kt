@@ -726,6 +726,7 @@ class MainActivity : ComponentActivity() {
         var ownerFor by remember { mutableStateOf<String?>(null) }
         var editInfo by remember { mutableStateOf(false) }
         var permDialog by remember { mutableStateOf(false) }
+        var delAsk by remember { mutableStateOf(false) }
         val rightNames = linkedMapOf(
             "info" to "Менять название, описание и разрешения",
             "delete" to "Удалять сообщения других",
@@ -794,6 +795,13 @@ class MainActivity : ComponentActivity() {
                 confirmButton = { TextButton(onClick = { Repo.transferOwner(gid, uid); ownerFor = null }) { Text("Передать", color = colors.error) } },
                 dismissButton = { TextButton(onClick = { ownerFor = null }) { Text("Отмена") } })
         }
+        if (delAsk) {
+            AlertDialog(onDismissRequest = { delAsk = false },
+                title = { Text("Удалить " + (if (g.channel) "канал" else "группу") + "?") },
+                text = { Text("«" + g.name + "» и вся переписка удалятся у всех " + who + ". Это нельзя отменить.") },
+                confirmButton = { TextButton(onClick = { delAsk = false; Repo.deleteGroup(gid); profile = null; open = null }) { Text("Удалить", color = colors.error) } },
+                dismissButton = { TextButton(onClick = { delAsk = false }) { Text("Отмена") } })
+        }
         // name and description
         if (editInfo) {
             var nm by remember { mutableStateOf(g.name) }
@@ -860,9 +868,13 @@ class MainActivity : ComponentActivity() {
                         if (manage) Text("⋮", fontSize = 20.sp, color = colors.onSurfaceVariant)
                     }
                 }
-                if (owner) Text("Вы владелец. Чтобы выйти, сначала передайте владение: нажмите на участника → «Передать владение».",
-                    color = colors.onSurfaceVariant, fontSize = 13.sp)
-                else OutlinedButton(onClick = { if (Repo.leaveGroup(gid)) { profile = null; open = null } },
+                if (owner) {
+                    OutlinedButton(onClick = { delAsk = true }, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                        Text(if (g.channel) "Удалить канал" else "Удалить группу", color = colors.error)
+                    }
+                    Text("Вы владелец. Чтобы просто выйти, сначала передайте владение: нажмите на участника → «Передать владение».",
+                        color = colors.onSurfaceVariant, fontSize = 13.sp)
+                } else OutlinedButton(onClick = { if (Repo.leaveGroup(gid)) { profile = null; open = null } },
                     shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().height(52.dp)) {
                     Text(if (g.channel) "Отписаться" else "Выйти из группы", color = colors.error)
                 }
@@ -889,11 +901,11 @@ class MainActivity : ComponentActivity() {
         val now by produceState(System.currentTimeMillis()) { while (true) { delay(1000); value = System.currentTimeMillis() } }
         var contactDialog by remember { mutableStateOf(false) }
         if (contactDialog && person != null) {
-            var alias by remember { mutableStateOf(person.name) }
+            var alias by remember { mutableStateOf("") }
             AlertDialog(onDismissRequest = { contactDialog = false },
                 title = { Text(if (Repo.contacts.containsKey(uid)) "Имя в контактах" else "Добавить в контакты") },
-                text = { Column { Field(alias, { alias = it.take(60) }, "Как подписать"); Spacer(Modifier.height(6.dp))
-                    Text("Это имя видите только вы. Настоящее имя: " + person.real.ifEmpty { person.name }, fontSize = 13.sp, color = colors.onSurfaceVariant) } },
+                text = { Column { Field(alias, { alias = it.take(60) }, "Имя для контакта"); Spacer(Modifier.height(6.dp))
+                    Text("Это имя видите только вы." + (if (Repo.contacts[uid].orEmpty().isNotBlank()) " Сейчас: " + person.name + "." else "") + " Настоящее имя: " + person.real.ifEmpty { person.name } + ". Оставьте пустым, чтобы показывать настоящее.", fontSize = 13.sp, color = colors.onSurfaceVariant) } },
                 confirmButton = { TextButton(onClick = {
                     Repo.setContact(uid, alias.trim().let { if (it.isEmpty() || it == person.real) "" else it }); contactDialog = false
                 }) { Text("Сохранить") } },

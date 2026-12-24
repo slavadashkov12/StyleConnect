@@ -1,6 +1,6 @@
 import { initializeApp } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-app.js";
 import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithCredential, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
-import { getFirestore, doc, getDoc, setDoc, addDoc, updateDoc, deleteDoc, writeBatch, collection, query, where, orderBy, limitToLast, onSnapshot, serverTimestamp, arrayUnion, arrayRemove, deleteField } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import { getFirestore, doc, getDoc, setDoc, addDoc, updateDoc, deleteDoc, writeBatch, collection, query, where, orderBy, limit, limitToLast, getDocs, onSnapshot, serverTimestamp, arrayUnion, arrayRemove, deleteField } from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 import { firebaseConfig, PUSH_URL } from "./config.js";
 
 const CLOUD = "ziku1rzi", PRESET = "StyleConnect", SITE = "https://styleconnect-7f91c.web.app";
@@ -206,8 +206,8 @@ function watchContacts() {
 }
 const setContact = (uid, alias) => setDoc(doc(db, "users", me.uid, "private", "contacts"), { n: { [uid]: alias === null ? deleteField() : alias } }, { merge: true }).catch((e) => note("Не удалось: " + e.code));
 function contactDialog(uid) {
-  const u = users.get(uid) || {}, inp = h("input", { class: "f", maxlength: "60", value: u.name || "" });
-  modal(contacts[uid] !== undefined ? "Имя в контактах" : "Добавить в контакты", h("div", { class: "col" }, inp, h("div", { class: "mut" }, "Это имя видите только вы. Настоящее имя: " + (u.realName || u.name || ""))), [["Отмена", closeModal], ["Сохранить", () => {
+  const u = users.get(uid) || {}, inp = h("input", { class: "f", maxlength: "60", placeholder: u.realName || u.name || "Имя для контакта" });
+  modal(contacts[uid] !== undefined ? "Имя в контактах" : "Добавить в контакты", h("div", { class: "col" }, inp, h("div", { class: "mut" }, "Это имя видите только вы." + (contacts[uid] ? " Сейчас: " + u.name + "." : "") + " Настоящее имя: " + (u.realName || u.name || "") + ". Оставьте пустым, чтобы показывать настоящее.")), [["Отмена", closeModal], ["Сохранить", () => {
     const v = inp.value.trim(); closeModal(); setContact(uid, !v || v === u.realName ? "" : v).then(() => showInfo(uid));
   }, true]]);
 }
@@ -764,7 +764,8 @@ function pollEl(d, m) {
 }
 function pollDialog() {
   const q = h("input", { class: "f", maxlength: "200", placeholder: "Вопрос" });
-  const opts = [0, 1, 2, 3].map((i) => h("input", { class: "f", maxlength: "80", placeholder: "Вариант " + (i + 1) }));
+  const opts = [0, 1, 2, 3, 4, 5].map((i) => h("input", { class: "f", type: "text", maxlength: "80", placeholder: "Вариант " + (i + 1), onkeydown: (e) => e.stopPropagation() }));
+  q.type = "text";
   const err = h("div", { class: "mut" });
   modal("Новый опрос", h("div", { class: "col" }, q, ...opts, err), [["Отмена", closeModal], ["Отправить", async () => {
     const list = opts.map((x) => x.value.trim()).filter(Boolean);
@@ -833,7 +834,7 @@ function renderMsgs() {
       else if (m.kind === "voice") el.append(voiceEl(m));
       else el.append(h("a", { class: "file", href: m.url, target: "_blank", rel: "noopener" }, [ico("file", 16), " " + (m.fname || "Файл")]));
     }
-    if (m.kind === "poll" && Array.isArray(m.opts)) el.append(pollEl(d, m));
+    if (m.kind === "poll" && Array.isArray(m.opts)) { try { el.append(pollEl(d, m)); } catch (x) { el.append(h("div", {}, "📊 " + (m.text || "Опрос"))); } }
     else if (m.text) el.append(h("div", {}, linkify(m.text)));
     const rx = Object.values(m.reactions || {});
     if (rx.length) {
@@ -930,7 +931,7 @@ $("hmenu").onclick = (e) => {
   e.stopPropagation(); const c = cur(); if (!c) return;
   const r = e.currentTarget.getBoundingClientRect();
   menuAt({ clientX: r.right - 210, clientY: r.bottom + 4 }, [
-    ...(gcan(c, "poll") ? [["{star}Создать опрос", () => pollDialog()]] : []),
+    ...(gcan(c, "poll") ? [["{star}Создать опрос", () => setTimeout(pollDialog, 50)]] : []),
     ["{search}Поиск по сообщениям", () => { $("sbar").classList.remove("hidden"); $("sq").focus(); }],
     [isMuted(c) ? "{bell}Включить звук" : "{bellOff}Отключить звук", () =>
       updateDoc(doc(db, "users", me.uid), { muted: isMuted(c) ? arrayRemove(keyOf(c)) : arrayUnion(keyOf(c)) }).catch((x) => note("Не удалось: " + x.code))],
@@ -1313,7 +1314,15 @@ function groupInfo(box, c, media) {
         manage ? h("button", { class: "round", title: "Действия", onclick: (e) => { e.stopPropagation(); memberMenu(e, c, m); } }, "⋮") : null);
     }),
     media,
-    owner ? h("div", { class: "mut", style: "margin-top:12px;font-size:13px" }, "Вы владелец. Чтобы выйти, передайте владение: ⋮ рядом с участником → «Передать владение».")
+    owner ? h("div", {}, h("button", { class: "btn ghost danger", style: "margin-top:12px", onclick: async () => {
+        if (!confirm("Удалить " + (c.channel ? "канал" : "группу") + " «" + c.name + "» и всю переписку у всех? Это нельзя отменить.")) return;
+        try {
+          const ms2 = await getDocs(query(collection(db, "groups", c.id, "messages"), limit(500)));
+          const b = writeBatch(db); ms2.forEach((x) => b.delete(x.ref)); await b.commit();
+          await deleteDoc(doc(db, "groups", c.id)); closeInfo(); if (current === c.id) { current = null; $("app").classList.remove("inchat"); } chats.delete(c.id); renderList();
+        } catch (e) { note("Не удалось: " + (e.code || e.message)); }
+      } }, c.channel ? "Удалить канал" : "Удалить группу"),
+      h("div", { class: "mut", style: "margin-top:8px;font-size:13px" }, "Вы владелец. Чтобы просто выйти, передайте владение: ⋮ рядом с участником → «Передать владение»."))
       : h("button", { class: "btn ghost danger", style: "margin-top:12px", onclick: () => confirm(c.channel ? "Отписаться?" : "Покинуть группу?") && upGroup(c, { members: arrayRemove(me.uid), admins: arrayRemove(me.uid) }) }, c.channel ? "Отписаться" : "Покинуть группу")));
 }
 
