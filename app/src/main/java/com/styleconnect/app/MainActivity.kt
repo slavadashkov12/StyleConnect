@@ -717,43 +717,154 @@ class MainActivity : ComponentActivity() {
         val g = Repo.people[gid] ?: return
         val colors = MaterialTheme.colorScheme
         val myId = Repo.me?.uid
-        val admin = myId != null && myId in g.admins
+        val owner = Repo.isOwner(gid)
+        val noun = if (g.channel) "канала" else "группы"
+        val who = if (g.channel) "подписчиков" else "участников"
         var handle by remember { mutableStateOf("") }
+        var menuFor by remember { mutableStateOf<String?>(null) }
+        var rightsFor by remember { mutableStateOf<String?>(null) }
+        var ownerFor by remember { mutableStateOf<String?>(null) }
+        var editInfo by remember { mutableStateOf(false) }
+        var permDialog by remember { mutableStateOf(false) }
+        val rightNames = linkedMapOf(
+            "info" to "Менять название, описание и разрешения",
+            "delete" to "Удалять сообщения других",
+            "ban" to "Исключать " + who,
+            "pin" to "Закреплять сообщения",
+            "invite" to "Приглашать и управлять ссылкой",
+            "admins" to "Назначать администраторов")
         BackHandler { profile = null }
+        val gpicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+            if (uri != null) {
+                if (!Cloud.ready) Repo.info = "Загрузка фото пока не настроена"
+                else {
+                    Repo.info = "Загружаю…"
+                    Cloud.upload(this@MainActivity, uri) { r, err ->
+                        if (r == null || !r.image) Repo.info = err ?: "Выберите фото"
+                        else { Repo.info = ""; Repo.setGroupAvatar(gid, r.url) }
+                    }
+                }
+            }
+        }
+
+        // actions on one member
+        menuFor?.let { uid ->
+            val p = Repo.person(uid)
+            val isAdm = uid in g.admins
+            val isOwn = uid == g.owner
+            AlertDialog(onDismissRequest = { menuFor = null },
+                title = { Text(p?.name ?: "…") },
+                text = { Column {
+                    TextButton(onClick = { menuFor = null; profile = uid }) { Text("Открыть профиль") }
+                    if (Repo.hasRight(gid, "admins") && !isOwn && !isAdm)
+                        TextButton(onClick = { menuFor = null; rightsFor = uid }) { Text("Назначить администратором") }
+                    if (Repo.hasRight(gid, "admins") && !isOwn && isAdm) {
+                        TextButton(onClick = { menuFor = null; rightsFor = uid }) { Text("Изменить права администратора") }
+                        TextButton(onClick = { menuFor = null; Repo.setAdmin(gid, uid, null) }) { Text("Снять с должности админа") }
+                    }
+                    if (owner && !isOwn) TextButton(onClick = { menuFor = null; ownerFor = uid }) { Text("Передать владение") }
+                    if (Repo.hasRight(gid, "ban") && !isOwn && (!isAdm || owner))
+                        TextButton(onClick = { menuFor = null; Repo.removeMember(gid, uid) }) { Text("Исключить", color = colors.error) }
+                } },
+                confirmButton = { TextButton(onClick = { menuFor = null }) { Text("Закрыть") } })
+        }
+        // rights of an administrator
+        rightsFor?.let { uid ->
+            val p = Repo.person(uid)
+            val sel = remember(uid) { mutableStateListOf<String>().also { l -> l.addAll(if (uid in g.admins) Repo.rightsOf(gid, uid) else listOf("info", "delete", "ban", "pin", "invite")) } }
+            AlertDialog(onDismissRequest = { rightsFor = null },
+                title = { Text("Права: " + (p?.name ?: "…")) },
+                text = { Column(Modifier.verticalScroll(rememberScrollState())) {
+                    rightNames.forEach { (k, label) ->
+                        if (k != "admins" || owner) Row(Modifier.fillMaxWidth().clickable { if (k in sel) sel.remove(k) else sel.add(k) }.padding(vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(checked = k in sel, onCheckedChange = null)
+                            Spacer(Modifier.width(10.dp)); Text(label)
+                        }
+                    }
+                } },
+                confirmButton = { TextButton(onClick = { Repo.setAdmin(gid, uid, sel.toList()); rightsFor = null }) { Text("Сохранить") } },
+                dismissButton = { TextButton(onClick = { rightsFor = null }) { Text("Отмена") } })
+        }
+        // ownership transfer
+        ownerFor?.let { uid ->
+            AlertDialog(onDismissRequest = { ownerFor = null },
+                title = { Text("Передать владение?") },
+                text = { Text((Repo.person(uid)?.name ?: "Участник") + " станет владельцем " + noun + ". Вы останетесь администратором со всеми правами, но вернуть владение сможете только с согласия нового владельца.") },
+                confirmButton = { TextButton(onClick = { Repo.transferOwner(gid, uid); ownerFor = null }) { Text("Передать", color = colors.error) } },
+                dismissButton = { TextButton(onClick = { ownerFor = null }) { Text("Отмена") } })
+        }
+        // name and description
+        if (editInfo) {
+            var nm by remember { mutableStateOf(g.name) }
+            var ds by remember { mutableStateOf(g.desc) }
+            AlertDialog(onDismissRequest = { editInfo = false },
+                title = { Text("Название и описание") },
+                text = { Column { Field(nm, { nm = it.take(60) }, "Название"); Spacer(Modifier.height(8.dp)); Field(ds, { ds = it.take(300) }, "Описание") } },
+                confirmButton = { TextButton(enabled = nm.isNotBlank(), onClick = { Repo.editGroup(gid, nm, ds); editInfo = false }) { Text("Сохранить") } },
+                dismissButton = { TextButton(onClick = { editInfo = false }) { Text("Отмена") } })
+        }
+        // permissions of ordinary members
+        if (permDialog) {
+            AlertDialog(onDismissRequest = { permDialog = false },
+                title = { Text("Разрешения " + who) },
+                text = { Column {
+                    if (!g.channel) {
+                        SetSwitch("Отправлять сообщения", "", g.perm["send"] ?: true) { Repo.setPerm(gid, "send", it) }
+                        SetSwitch("Отправлять фото, файлы, голосовые и кружки", "", g.perm["media"] ?: true) { Repo.setPerm(gid, "media", it) }
+                        SetSwitch("Создавать опросы", "", g.perm["poll"] ?: true) { Repo.setPerm(gid, "poll", it) }
+                    } else Text("В канале писать могут только администраторы.", color = colors.onSurfaceVariant)
+                    SetSwitch("Приглашать новых", "Добавлять по @имени и делиться ссылкой", g.perm["invite"] ?: false) { Repo.setPerm(gid, "invite", it) }
+                    SetSwitch("Закреплять сообщения", "", g.perm["pin"] ?: false) { Repo.setPerm(gid, "pin", it) }
+                } },
+                confirmButton = { TextButton(onClick = { permDialog = false }) { Text("Готово") } })
+        }
+
         Column(Modifier.fillMaxSize().background(colors.background).verticalScroll(rememberScrollState())) {
             Column(Modifier.fillMaxWidth().background(colors.primary).statusBarsPadding().padding(bottom = 24.dp)) {
                 TextButton(onClick = { profile = null }) { Text("←", fontSize = 24.sp, color = Color.White) }
                 Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
-                    Avatar(g.name, 110)
+                    Box(Modifier.clip(CircleShape).clickable(enabled = Repo.hasRight(gid, "info")) { gpicker.launch("image/*") }) {
+                        Avatar(g.name, 110, url = g.avatar)
+                    }
+                    if (Repo.hasRight(gid, "info")) Text("Нажмите на фото, чтобы сменить", color = Color.White.copy(alpha = 0.7f), fontSize = 12.sp)
                     Spacer(Modifier.height(12.dp))
                     Text(g.name, fontSize = 22.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                    Text(g.members.size.toString() + " участников", color = Color.White.copy(alpha = 0.8f))
+                    Text(g.members.size.toString() + " " + who, color = Color.White.copy(alpha = 0.8f))
+                    if (g.desc.isNotEmpty()) Text(g.desc, color = Color.White.copy(alpha = 0.9f), modifier = Modifier.padding(horizontal = 24.dp, vertical = 6.dp))
                 }
             }
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                Main("Написать в группу", true) { open = gid; profile = null }
-                if (admin) Row(verticalAlignment = Alignment.CenterVertically) {
-                    Input(handle, { handle = it }, "@имя участника", Modifier.weight(1f), 1)
+                Main(if (g.channel) "Открыть канал" else "Написать в группу", true) { open = gid; profile = null }
+                if (Repo.hasRight(gid, "info")) {
+                    OutlinedButton(onClick = { editInfo = true }, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) { Text("Название и описание") }
+                    OutlinedButton(onClick = { permDialog = true }, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) { Text("Разрешения " + who) }
+                }
+                if (Repo.canInvite(gid)) Row(verticalAlignment = Alignment.CenterVertically) {
+                    Input(handle, { handle = it }, "@имя нового", Modifier.weight(1f), 1)
                     TextButton(enabled = handle.isNotBlank(), onClick = { Repo.addMember(gid, handle); handle = "" }) { Text("Добавить") }
                 }
                 if (Repo.info.isNotEmpty()) Text(Repo.info, color = colors.onSurfaceVariant)
-                Text("Участники", fontWeight = FontWeight.SemiBold)
-                g.members.forEach { uid ->
+                Text(if (g.channel) "Подписчики" else "Участники", fontWeight = FontWeight.SemiBold)
+                g.members.sortedBy { if (it == g.owner) 0 else if (it in g.admins) 1 else 2 }.forEach { uid ->
                     val p = if (uid == myId) Repo.me else Repo.person(uid)
-                    Row(Modifier.fillMaxWidth().clickable(enabled = uid != myId) { profile = uid }.padding(vertical = 4.dp),
+                    val manage = uid != myId && (Repo.hasRight(gid, "admins") || Repo.hasRight(gid, "ban") || owner)
+                    Row(Modifier.fillMaxWidth().clickable(enabled = uid != myId) { if (manage) menuFor = uid else profile = uid }.padding(vertical = 4.dp),
                         verticalAlignment = Alignment.CenterVertically) {
                         Avatar(p?.name ?: "?", 40, url = p?.avatar.orEmpty())
                         Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
-                            Text(p?.name ?: "…", maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(if (uid in g.admins) "админ" else "@" + p?.handle.orEmpty(), fontSize = 13.sp,
-                                color = colors.onSurfaceVariant)
+                            Text((p?.name ?: "…") + if (uid == myId) " (вы)" else "", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(if (uid == g.owner) "владелец" else if (uid in g.admins) "админ" else "@" + p?.handle.orEmpty(), fontSize = 13.sp,
+                                color = if (uid in g.admins) colors.primary else colors.onSurfaceVariant)
                         }
-                        if (admin && uid != myId) TextButton(onClick = { Repo.removeMember(gid, uid) }) { Ico("close", 20.dp) }
+                        if (manage) Text("⋮", fontSize = 20.sp, color = colors.onSurfaceVariant)
                     }
                 }
-                OutlinedButton(onClick = { Repo.leaveGroup(gid); profile = null; open = null },
+                if (owner) Text("Вы владелец. Чтобы выйти, сначала передайте владение: нажмите на участника → «Передать владение».",
+                    color = colors.onSurfaceVariant, fontSize = 13.sp)
+                else OutlinedButton(onClick = { if (Repo.leaveGroup(gid)) { profile = null; open = null } },
                     shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().height(52.dp)) {
-                    Text("Выйти из группы", color = colors.error)
+                    Text(if (g.channel) "Отписаться" else "Выйти из группы", color = colors.error)
                 }
             }
         }
@@ -776,6 +887,18 @@ class MainActivity : ComponentActivity() {
         val myId = Repo.me?.uid
         val iBlocked = Repo.me?.blocked?.contains(uid) == true
         val now by produceState(System.currentTimeMillis()) { while (true) { delay(1000); value = System.currentTimeMillis() } }
+        var contactDialog by remember { mutableStateOf(false) }
+        if (contactDialog && person != null) {
+            var alias by remember { mutableStateOf(person.name) }
+            AlertDialog(onDismissRequest = { contactDialog = false },
+                title = { Text(if (Repo.contacts.containsKey(uid)) "Имя в контактах" else "Добавить в контакты") },
+                text = { Column { Field(alias, { alias = it.take(60) }, "Как подписать"); Spacer(Modifier.height(6.dp))
+                    Text("Это имя видите только вы. Настоящее имя: " + person.real.ifEmpty { person.name }, fontSize = 13.sp, color = colors.onSurfaceVariant) } },
+                confirmButton = { TextButton(onClick = {
+                    Repo.setContact(uid, alias.trim().let { if (it.isEmpty() || it == person.real) "" else it }); contactDialog = false
+                }) { Text("Сохранить") } },
+                dismissButton = { TextButton(onClick = { contactDialog = false }) { Text("Отмена") } })
+        }
         val media = Repo.messages[uid].orEmpty().filter { it.url.isNotEmpty() }.asReversed()
         BackHandler { profile = null }
         Column(Modifier.fillMaxSize().background(colors.background).verticalScroll(rememberScrollState())) {
@@ -805,7 +928,16 @@ class MainActivity : ComponentActivity() {
                 InfoRow("Имя пользователя (нажмите, чтобы скопировать)", "@" + person.handle) {
                     clipboard.setText(AnnotatedString("@" + person.handle))
                 }
+                if (uid != myId && person.real.isNotEmpty() && person.real != person.name) InfoRow("Настоящее имя", person.real)
                 Main("Написать сообщение", true) { open = uid; profile = null }
+                if (uid != myId) {
+                    OutlinedButton(onClick = { contactDialog = true }, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                        Text(if (Repo.contacts.containsKey(uid)) "Изменить имя в контактах" else "Добавить в контакты")
+                    }
+                    if (Repo.contacts.containsKey(uid)) OutlinedButton(onClick = { Repo.setContact(uid, null) }, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth().height(48.dp)) {
+                        Text("Удалить из контактов", color = colors.error)
+                    }
+                }
                 OutlinedButton(onClick = { Repo.togglePin(uid) }, shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth().height(48.dp)) {
                     Text(if (uid in Repo.pins) "Открепить чат" else "Закрепить чат")
@@ -860,13 +992,31 @@ class MainActivity : ComponentActivity() {
     }
 
     @Composable
+    private fun MyContactRow(p: Person) {
+        val colors = MaterialTheme.colorScheme
+        Row(Modifier.fillMaxWidth().clickable { Repo.info = ""; open = p.uid }.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Avatar(p.name, 46, url = p.avatar)
+            Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                Text(p.name, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text("@" + p.handle, fontSize = 13.sp, color = colors.onSurfaceVariant)
+            }
+        }
+        HorizontalDivider(Modifier.padding(start = 70.dp), color = colors.outlineVariant)
+    }
+
+    @Composable
     private fun Contacts() {
         var q by remember { mutableStateOf("") }
         var asked by remember { mutableStateOf<Contact?>(null) }
         val colors = MaterialTheme.colorScheme
         LaunchedEffect(contactsAllowed) { if (contactsAllowed && contacts == null) loadContacts() }
+        val mine = Repo.contacts.keys.mapNotNull { Repo.person(it) }.filter { !it.group }.sortedBy { it.name.lowercase() }
         Column(Modifier.fillMaxSize().imePadding()) {
             Bar { Text("Контакты", Modifier.padding(start = 8.dp), fontSize = 21.sp, fontWeight = FontWeight.Bold) }
+            if (!contactsAllowed && mine.isNotEmpty()) LazyColumn(Modifier.heightIn(max = 320.dp)) {
+                item { Text("Мои контакты", Modifier.padding(start = 16.dp, top = 8.dp, bottom = 4.dp), color = colors.primary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
+                items(mine.size) { i -> MyContactRow(mine[i]) }
+            }
             if (!contactsAllowed) Box(Modifier.weight(1f).fillMaxWidth(), Alignment.Center) {
                 Column(Modifier.padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -882,6 +1032,11 @@ class MainActivity : ComponentActivity() {
                         .thenBy { it.name.lowercase() })
                 if (contacts == null) Text("Загружаю…", Modifier.padding(16.dp), color = colors.onSurfaceVariant)
                 LazyColumn(Modifier.weight(1f)) {
+                    if (mine.isNotEmpty()) {
+                        item { Text("Мои контакты", Modifier.padding(start = 16.dp, top = 8.dp, bottom = 4.dp), color = colors.primary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
+                        items(mine.size) { i -> MyContactRow(mine[i]) }
+                        item { Text("Из телефона", Modifier.padding(start = 16.dp, top = 12.dp, bottom = 4.dp), color = colors.primary, fontSize = 14.sp, fontWeight = FontWeight.SemiBold) }
+                    }
                     items(list.size) { i ->
                         val c = list[i]
                         val uid = c.emails.firstNotNullOfOrNull { registered[it] }
@@ -1174,7 +1329,7 @@ class MainActivity : ComponentActivity() {
         LaunchedEffect(Unit) { checkUpdate() }
         val q = search.trim().lowercase().removePrefix("@")
         val list = Repo.people.values
-            .filter { p -> q.isEmpty() || p.name.lowercase().contains(q) || p.handle.contains(q) }
+            .filter { p -> q.isEmpty() || p.name.lowercase().contains(q) || p.real.lowercase().contains(q) || p.handle.contains(q) }
             .filter { p -> q.isNotEmpty() || when (folder) {
                 1 -> !p.group
                 2 -> p.group && !p.channel
@@ -1481,14 +1636,14 @@ class MainActivity : ComponentActivity() {
                             text = { Text(if (iBlocked) "Разблокировать" else "Заблокировать", color = if (iBlocked) colors.primary else colors.error) },
                             leadingIcon = { Ico("block", 20.dp, if (iBlocked) colors.primary else colors.error) },
                             onClick = { menuOpen = false; Repo.block(other, !iBlocked) })
-                        DropdownMenuItem(text = { Text("Создать опрос") }, leadingIcon = { Ico("star", 20.dp) },
+                        if (person?.group != true || Repo.can(other, "poll")) DropdownMenuItem(text = { Text("Создать опрос") }, leadingIcon = { Ico("star", 20.dp) },
                             onClick = { menuOpen = false; pollDialog = true })
                         DropdownMenuItem(text = { Text("Поиск по сообщениям") }, leadingIcon = { Ico("search", 20.dp) },
                             onClick = { menuOpen = false; searching = true })
                         DropdownMenuItem(text = { Text(if (mutedHere) "Включить звук" else "Отключить звук") },
                             leadingIcon = { Ico(if (mutedHere) "bell" else "bellOff", 20.dp) },
                             onClick = { menuOpen = false; Repo.toggleMute(other) })
-                        if (person?.group == true && myId != null && person.admins.contains(myId)) {
+                        if (person?.group == true && Repo.canInvite(other)) {
                             DropdownMenuItem(text = { Text("Ссылка-приглашение") }, leadingIcon = { Ico("link", 20.dp) }, onClick = {
                                 menuOpen = false
                                 Repo.makeInvite(other) {
@@ -1617,20 +1772,20 @@ class MainActivity : ComponentActivity() {
                     }) { Ico("close", 20.dp) }
                 }
             }
-            val readOnly = person?.channel == true && myId != null && !person.admins.contains(myId)
-            if (readOnly) Text("Писать в канал могут только админы", Modifier.fillMaxWidth().background(colors.surface)
+            val readOnly = person?.group == true && !Repo.can(other, "send")
+            if (readOnly) Text(if (person?.channel == true) "Писать в канал могут только админы" else "Администратор ограничил отправку сообщений", Modifier.fillMaxWidth().background(colors.surface)
                 .navigationBarsPadding().padding(16.dp), textAlign = TextAlign.Center, color = colors.onSurfaceVariant)
             else Surface(color = colors.surface) {
                 Row(Modifier.fillMaxWidth().then(if (emojiPanel) Modifier else Modifier.navigationBarsPadding()).padding(8.dp),
                     verticalAlignment = Alignment.Bottom) {
                     if (recording) RecBar(Modifier.weight(1f).align(Alignment.CenterVertically)) else {
-                    TextButton(onClick = { picker.launch("*/*") }, enabled = !iBlocked && !blockedMe) { Ico("attach", 24.dp, colors.onSurfaceVariant) }
+                    TextButton(onClick = { picker.launch("*/*") }, enabled = !iBlocked && !blockedMe && (person?.group != true || Repo.can(other, "media"))) { Ico("attach", 24.dp, colors.onSurfaceVariant) }
                     TextButton(onClick = { emojiPanel = !emojiPanel }) { Ico(if (emojiPanel) "close" else "smile", 24.dp, colors.onSurfaceVariant) }
                     Input(draft, { draft = it.take(4000); if (it.isNotEmpty()) Repo.typing(other) }, "Сообщение", Modifier.weight(1f), 5)
                     }
                     Spacer(Modifier.width(8.dp))
                     val ready = person != null && draft.isNotBlank() && !iBlocked && !blockedMe
-                    val canRecord = person != null && draft.isBlank() && editing == null && !iBlocked && !blockedMe
+                    val canRecord = person != null && draft.isBlank() && editing == null && !iBlocked && !blockedMe && (person.group != true || Repo.can(other, "media"))
                     val active = ready || canRecord || recording
                     if (canRecord) TextButton(onClick = {
                         if (checkSelfPermission(android.Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) askCam.launch(android.Manifest.permission.CAMERA)
@@ -1772,11 +1927,11 @@ class MainActivity : ComponentActivity() {
                             Column(Modifier.width(250.dp).shadow(8.dp, RoundedCornerShape(18.dp)).background(colors.surface, RoundedCornerShape(18.dp)).padding(vertical = 4.dp)) {
                                 MenuAction("reply", "Ответить") { replying = m; editing = null; selected = null }
                                 MenuAction("forward", "Переслать") { forwarding = m; selected = null }
-                                MenuAction("pin", "Закрепить") { Repo.pinMessage(other, m); selected = null }
+                                if (person?.group != true || Repo.canPin(other)) MenuAction("pin", "Закрепить") { Repo.pinMessage(other, m); selected = null }
                                 if (m.text.isNotEmpty()) MenuAction("copy", "Копировать") { clipboard.setText(AnnotatedString(m.text)); selected = null }
                                 if (m.mine && m.text.isNotEmpty() && m.url.isEmpty()) MenuAction("edit", "Изменить") { editing = m; replying = null; draft = m.text; selected = null }
                                 MenuAction("eyeOff", "Удалить у меня") { Repo.deleteForMe(other, m.id); selected = null }
-                                if (m.mine || (person != null && person.group && myId != null && person.admins.contains(myId)))
+                                if (m.mine || (person != null && person.group && Repo.hasRight(other, "delete")))
                                     MenuAction("trash", "Удалить у всех", true) { Repo.delete(other, m.id); selected = null }
                             }
                         }

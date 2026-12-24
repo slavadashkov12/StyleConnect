@@ -194,12 +194,29 @@ function stopAll() {
   $("empty").classList.remove("hidden"); $("app").classList.remove("inchat");
 }
 
+let contacts = {}, contactsStop = null;
+function watchContacts() {
+  contactsStop = onSnapshot(doc(db, "users", me.uid, "private", "contacts"), (d) => {
+    contacts = d.exists() ? (d.data().n || {}) : {};
+    users.forEach((u, uid) => { if (uid !== me.uid) u.name = contacts[uid] || u.realName || u.name; });
+    Object.keys(contacts).forEach(watchUser);
+    renderList(); renderHead(); if (current) renderMsgs();
+  }, () => {});
+  stops.push(() => contactsStop && contactsStop());
+}
+const setContact = (uid, alias) => setDoc(doc(db, "users", me.uid, "private", "contacts"), { n: { [uid]: alias === null ? deleteField() : alias } }, { merge: true }).catch((e) => note("Не удалось: " + e.code));
+function contactDialog(uid) {
+  const u = users.get(uid) || {}, inp = h("input", { class: "f", maxlength: "60", value: u.name || "" });
+  modal(contacts[uid] !== undefined ? "Имя в контактах" : "Добавить в контакты", h("div", { class: "col" }, inp, h("div", { class: "mut" }, "Это имя видите только вы. Настоящее имя: " + (u.realName || u.name || ""))), [["Отмена", closeModal], ["Сохранить", () => {
+    const v = inp.value.trim(); closeModal(); setContact(uid, !v || v === u.realName ? "" : v).then(() => showInfo(uid));
+  }, true]]);
+}
 function watchUser(uid) {
   if (userStops.has(uid)) return;
   userStops.set(uid, onSnapshot(doc(db, "users", uid), (d) => {
     if (!d.exists()) return;
     const d0 = d.data();
-    users.set(uid, uid === me.uid ? d0 : { ...d0, avatar: d0.hideAvatar ? "" : d0.avatar, birthday: d0.hideBirthday ? "" : d0.birthday });
+    users.set(uid, uid === me.uid ? d0 : { ...d0, realName: d0.name, name: contacts[uid] || d0.name, avatar: d0.hideAvatar ? "" : d0.avatar, birthday: d0.hideBirthday ? "" : d0.birthday });
     if (uid === me.uid) { me = { uid, ...d.data() }; renderMe(); chats.forEach(refreshPreview); if (current) renderMsgs(); }
     renderList(); renderHead(); renderBar();
   }, () => {}));
@@ -212,7 +229,7 @@ function renderMe() {
 
 /* ---------- запуск ---------- */
 function start() {
-  show("app"); renderMe(); watchUser(me.uid); watchCalls();
+  show("app"); renderMe(); watchUser(me.uid); watchCalls(); watchContacts();
   try { Notification.requestPermission(); } catch (e) {}
   stops.push(onSnapshot(query(collection(db, "chats"), where("members", "array-contains", me.uid)), (s) => {
     s.docs.forEach((d) => {
@@ -230,7 +247,7 @@ function start() {
     [...chats.values()].filter((c) => c.group && !ids.has(c.id)).forEach((c) => { c.pv && c.pv(); chats.delete(c.id); if (current === c.id) closeChat(); });
     s.docs.forEach((d) => {
       const g = d.data();
-      upsert(d.id, { group: true, channel: !!g.ch, pin: g.pin || null, inv: g.inv || "", name: g.name, members: g.members, admins: g.admins || [], owner: g.owner, order: Math.max(ms(g.created), chats.get(d.id)?.order || 0), path: `groups/${d.id}/messages` });
+      upsert(d.id, { group: true, avatar: g.avatar || "", channel: !!g.ch, rights: g.rights || {}, perm: g.perm || {}, desc: g.desc || "", pin: g.pin || null, inv: g.inv || "", name: g.name, members: g.members, admins: g.admins || [], owner: g.owner, order: Math.max(ms(g.created), chats.get(d.id)?.order || 0), path: `groups/${d.id}/messages` });
       g.members.forEach(watchUser);
     });
     renderList(); renderHead(); renderBar();
@@ -297,7 +314,7 @@ function updateTitle() {
 
 /* ---------- список чатов ---------- */
 const nameOf = (c) => c.group ? c.name : (c.other === me.uid ? "Избранное" : users.get(c.other)?.name || "…");
-const avatarOf = (c) => c.group ? "" : users.get(c.other)?.avatar || "";
+const avatarOf = (c) => c.group ? (c.avatar || "") : users.get(c.other)?.avatar || "";
 const keyOf = (c) => c.group ? c.id : c.other;
 const mineDoc = () => users.get(me.uid) || {};
 const isMuted = (c) => (mineDoc().muted || []).includes(keyOf(c));
@@ -327,10 +344,10 @@ function preview(m) {
 }
 
 let folder = 0;
-const folderOk = (c) => folder === 1 ? !c.group : folder === 2 ? c.group && !c.channel : folder === 3 ? !!c.channel : folder === 4 ? c.unread > 0 : true;
+const folderOk = (c) => folder === 1 ? !c.group : folder === 2 ? c.group && !c.channel : folder === 3 ? !!c.channel : folder === 4 ? c.unread > 0 : folder === 5 ? !c.group && contacts[c.other] !== undefined : true;
 function renderFolders() {
   const box = $("folders"); box.innerHTML = "";
-  ["Все", "Личные", "Группы", "Каналы", "Новые"].forEach((t, i) => box.append(h("button", { class: "fchip" + (folder === i ? " on" : ""), onclick: () => { folder = i; renderFolders(); renderList(); } }, t)));
+  ["Все", "Личные", "Группы", "Каналы", "Новые", "Контакты"].forEach((t, i) => box.append(h("button", { class: "fchip" + (folder === i ? " on" : ""), onclick: () => { folder = i; renderFolders(); renderList(); } }, t)));
 }
 function renderList() {
   if (!$("folders").children.length) renderFolders();
@@ -353,6 +370,10 @@ function renderList() {
       h("div", { class: "t" }, h("b", {}, pins.has(c.id) ? ico("pin", 13) : null, isMuted(c) ? ico("bellOff", 13) : null, nameOf(c)), sub),
       h("div", { class: "r" }, h("small", {}, c.last ? hhmm(ms(c.last.time)) : ""), c.ment ? h("span", { class: "badge", style: "margin-right:4px" }, "@") : null, c.unread ? h("span", { class: "badge" }, String(c.unread)) : null));
     box.append(row);
+  });
+  if (folder === 5 && !q) Object.keys(contacts).filter((uid) => !chats.has(chatIdOf(me.uid, uid))).forEach((uid) => {
+    const u = users.get(uid) || {};
+    box.append(h("div", { class: "chat", onclick: () => openWith(uid) }, av(u.name || "…", u.avatar || ""), h("div", { class: "t" }, h("b", {}, u.name || "…"), h("small", {}, "@" + (u.handle || "")))));
   });
   if (q) searchExtra(box, q);
 }
@@ -633,11 +654,13 @@ function renderBar() {
   const c = cur(); if (!c) return;
   const mine = !c.group && c.other !== me.uid && iBlocked(c.other);
   const theirs = !c.group && c.other !== me.uid && blockedMe(c.other);
-  const ro = !!c.channel && !c.admins?.includes(me.uid);
+  const ro = c.group && !gcan(c, "send");
+  const media = gcan(c, "media");
+  ["attach", "cam", "mic"].forEach((id) => $(id).classList.toggle("hidden", !media));
   $("bar").classList.toggle("hidden", mine || theirs || ro);
   $("blockBar").classList.toggle("hidden", !(mine || theirs || ro));
   $("blockBar").innerHTML = "";
-  if (ro) { $("blockBar").append("Писать в канал могут только админы"); return; }
+  if (ro) { $("blockBar").append(c.channel ? "Писать в канал могут только админы" : "Администратор ограничил отправку сообщений"); return; }
   if (mine) $("blockBar").append("Вы заблокировали этого пользователя ", h("button", { class: "btn ghost", onclick: () => block(c.other, false) }, "Разблокировать"));
   else if (theirs) $("blockBar").append("Пользователь ограничил получение сообщений");
 }
@@ -838,11 +861,11 @@ function msgMenu(e, d) {
   const items = [];
   items.push(["{reply}Ответить", () => startReply(d)]);
   items.push(["{forward}Переслать", () => forwardDialog(d)]);
-  items.push(["{pin}Закрепить", () => pinMsg(d)]);
+  if (gcanPin(c)) items.push(["{pin}Закрепить", () => pinMsg(d)]);
   if (m.text) items.push(["{copy}Копировать", () => navigator.clipboard?.writeText(m.text)]);
   if (mine && m.text && !m.url) items.push(["{edit}Изменить", () => startEdit(d)]);
   items.push(["{eyeOff}Удалить у меня", () => updateDoc(d.ref, { hidden: arrayUnion(me.uid) }).catch((x) => note("Не удалось: " + x.code))]);
-  if (mine || (c.group && c.admins?.includes(me.uid))) items.push(["{trash}Удалить у всех", () => confirm("Удалить сообщение?") && deleteDoc(d.ref).catch((x) => note("Не удалось: " + x.code)), true]);
+  if (mine || gright(c, "delete")) items.push(["{trash}Удалить у всех", () => confirm("Удалить сообщение?") && deleteDoc(d.ref).catch((x) => note("Не удалось: " + x.code)), true]);
   menuAt(e, items, row);
   $("msgs").querySelector(`[data-id="${d.id}"]`)?.classList.add("sel");
 }
@@ -893,7 +916,7 @@ function forwardDialog(d) {
       closeModal();
       const f = { text: m.text || "", fwd: authorName(m, from) };
       { const fu = m.from || (from && !from.group ? from.other : ""); if (fu) f.fwdUid = fu; }
-      if (m.kind === "poll" && Array.isArray(m.opts)) { f.kind = "poll"; f.opts = m.opts; }
+      if (m.kind === "poll" && Array.isArray(m.opts)) { f.kind = "poll"; f.opts = m.opts; if (m.votes && Object.keys(m.votes).length) f.votes = m.votes; }
       if (m.url) { f.url = m.url; f.fname = m.kind === "voice" ? "voice" : (m.fname || ""); f.kind = m.kind || "file"; if (m.dur) f.dur = m.dur; }
       try { await post(f, c); note("Переслано: " + nameOf(c)); } catch (e) { note("Не переслано: " + (e.code || e.message)); }
     } }, av(nameOf(c), avatarOf(c), 36), h("div", { class: "t" }, h("b", {}, nameOf(c))))));
@@ -907,11 +930,11 @@ $("hmenu").onclick = (e) => {
   e.stopPropagation(); const c = cur(); if (!c) return;
   const r = e.currentTarget.getBoundingClientRect();
   menuAt({ clientX: r.right - 210, clientY: r.bottom + 4 }, [
-    ["{star}Создать опрос", () => pollDialog()],
+    ...(gcan(c, "poll") ? [["{star}Создать опрос", () => pollDialog()]] : []),
     ["{search}Поиск по сообщениям", () => { $("sbar").classList.remove("hidden"); $("sq").focus(); }],
     [isMuted(c) ? "{bell}Включить звук" : "{bellOff}Отключить звук", () =>
       updateDoc(doc(db, "users", me.uid), { muted: isMuted(c) ? arrayRemove(keyOf(c)) : arrayUnion(keyOf(c)) }).catch((x) => note("Не удалось: " + x.code))],
-    ...(c.group && c.admins?.includes(me.uid) ? [["{link}Ссылка-приглашение", () => inviteLink(false)], ["{refresh}Сбросить ссылку", () => inviteLink(true)]] : []),
+    ...(c.group && gcanInvite(c) ? [["{link}Ссылка-приглашение", () => inviteLink(false)], ["{refresh}Сбросить ссылку", () => inviteLink(true)]] : []),
     ["{clear}Очистить историю", () => {
       if (!confirm("Очистить историю? Сообщения исчезнут только у вас.")) return;
       const last = Math.max(0, ...curDocs.map((d) => ms(d.data().time))) || Date.now();
@@ -1188,35 +1211,110 @@ function showInfo(uid) {
     const common = [...chats.values()].filter((g) => g.group && g.members.includes(target) && target !== me.uid);
     box.append(h("div", { class: "pbody" }, big, h("h2", {}, u.name || "…"),
       h("small", { class: "mut" }, fmtSeen(u)),
+      target !== me.uid && u.realName && u.realName !== u.name ? h("div", { class: "kv" }, h("small", {}, "Настоящее имя"), h("div", {}, u.realName)) : null,
       h("div", { class: "kv" }, h("small", {}, "Имя пользователя"), h("div", {}, "@" + (u.handle || ""))),
       u.bio ? h("div", { class: "kv" }, h("small", {}, "О себе"), h("div", {}, u.bio)) : null,
       u.birthday ? h("div", { class: "kv" }, h("small", {}, "День рождения"), h("div", {}, u.birthday)) : null,
       h("div", { class: "actions" },
         h("button", { class: "btn", onclick: () => openWith(target) }, "Написать"),
+        target !== me.uid ? h("button", { class: "btn ghost", onclick: () => contactDialog(target) }, contacts[target] !== undefined ? "Имя в контактах" : "В контакты") : null,
+        target !== me.uid && contacts[target] !== undefined ? h("button", { class: "btn ghost", onclick: () => setContact(target, null).then(() => showInfo(uid)) }, "Убрать из контактов") : null,
         h("button", { class: "btn ghost", onclick: () => togglePin(id) }, pins.has(id) ? "Открепить" : "Закрепить"),
         h("button", { class: "btn ghost", onclick: () => { navigator.clipboard?.writeText(`${u.name} — @${u.handle} в StyleConnect: ${SITE}`); note("Скопировано"); } }, "Поделиться"),
         target !== me.uid ? h("button", { class: "btn ghost danger", onclick: () => block(target, !iBlocked(target)).then(() => showInfo(uid)) }, iBlocked(target) ? "Разблокировать" : "Заблокировать") : null),
       common.length ? [h("div", { class: "sec" }, "Общие группы"), common.map((g) => h("div", { class: "frow click", onclick: () => openChat(g.id) }, [ico("users", 16), " " + g.name]))] : null,
       media));
   } else {
-    const admin = c.admins?.includes(me.uid), owner = c.owner === me.uid;
-    const add = h("input", { class: "f", placeholder: "@имя нового участника" });
-    box.append(h("div", { class: "pbody" }, av(c.name, "", 120), h("h2", {}, c.name), h("small", { class: "mut" }, c.members.length + " участников"),
-      admin ? h("div", { class: "row" }, add, h("button", { class: "btn", onclick: async () => {
-        const n = add.value.trim().replace(/^@/, "").toLowerCase(); if (!n) return;
-        try {
-          const hd = await getDoc(doc(db, "handles", n)); if (!hd.exists()) return note("Не найден @" + n);
-          await updateDoc(doc(db, "groups", c.id), { members: arrayUnion(hd.data().uid) }); add.value = "";
-        } catch (e) { note("Не удалось: " + e.code); }
-      } }, "+")) : null,
-      h("div", { class: "sec" }, "Участники"),
-      c.members.map((m) => { const u = users.get(m) || {};
-        return h("div", { class: "member" }, h("div", { class: "row click", style: "flex:1", onclick: () => showUser(m) }, av(u.name, u.avatar, 38),
-          h("div", {}, h("b", {}, (u.name || "…") + (m === me.uid ? " (вы)" : "")), h("small", { class: "mut" }, "@" + (u.handle || "") + (m === c.owner ? " · владелец" : c.admins?.includes(m) ? " · админ" : "")))),
-          admin && m !== me.uid && m !== c.owner ? h("button", { class: "round", title: "Удалить", onclick: () => confirm("Удалить участника?") && updateDoc(doc(db, "groups", c.id), { members: arrayRemove(m), admins: arrayRemove(m) }).catch((e) => note("Не удалось: " + e.code)) }, ico("close", 18)) : null); }),
-      media,
-      !owner ? h("button", { class: "btn ghost danger", style: "margin-top:12px", onclick: () => confirm("Покинуть группу?") && updateDoc(doc(db, "groups", c.id), { members: arrayRemove(me.uid), admins: arrayRemove(me.uid) }).catch((e) => note("Не удалось: " + e.code)) }, "Покинуть группу") : null));
+    groupInfo(box, c, media);
   }
+}
+
+const RIGHTS = { info: "Менять название, описание и разрешения", delete: "Удалять сообщения других", ban: "Исключать участников", pin: "Закреплять сообщения", invite: "Приглашать и управлять ссылкой", admins: "Назначать администраторов" };
+const DEF_RIGHTS = ["info", "delete", "ban", "pin", "invite"];
+const rightsOf = (c, uid) => uid === c.owner ? Object.keys(RIGHTS) : (c.admins || []).includes(uid) ? (c.rights?.[uid] || DEF_RIGHTS) : [];
+const gright = (c, r) => !!c.group && rightsOf(c, me.uid).includes(r);
+const isAdm = (c) => !!c.group && (c.admins || []).includes(me.uid);
+/** Что может обычный участник; админы могут всё */
+const gcan = (c, k) => {
+  if (!c.group) return true; if (isAdm(c)) return true;
+  if (k === "send" || k === "media" || k === "poll") return !c.channel && (c.perm?.[k] ?? true);
+  return c.perm?.[k] === true;
+};
+const gcanPin = (c) => !c.group || gright(c, "pin") || c.perm?.pin === true;
+const gcanInvite = (c) => gright(c, "invite") || c.perm?.invite === true;
+const upGroup = (c, data) => updateDoc(doc(db, "groups", c.id), data).catch((e) => note("Не удалось: " + (e.code === "permission-denied" ? "нет прав" : e.code), 4000));
+
+function rightsDialog(c, uid) {
+  const sel = new Set((c.admins || []).includes(uid) ? rightsOf(c, uid) : DEF_RIGHTS);
+  const rows = Object.entries(RIGHTS).filter(([k]) => k !== "admins" || c.owner === me.uid).map(([k, label]) => {
+    const cb = h("input", { type: "checkbox" }); cb.checked = sel.has(k); cb.onchange = () => (cb.checked ? sel.add(k) : sel.delete(k));
+    return h("label", { class: "sw" }, cb, h("div", {}, label));
+  });
+  modal("Права: " + (users.get(uid)?.name || "…"), h("div", { class: "col" }, ...rows), [["Отмена", closeModal], ["Сохранить", () => {
+    closeModal(); upGroup(c, { admins: arrayUnion(uid), [`rights.${uid}`]: [...sel] });
+  }, true]]);
+}
+function permDialog(c) {
+  const defs = c.channel ? [["invite", "Приглашать новых", false], ["pin", "Закреплять сообщения", false]]
+    : [["send", "Отправлять сообщения", true], ["media", "Отправлять фото, файлы, голосовые и кружки", true], ["poll", "Создавать опросы", true], ["invite", "Приглашать новых", false], ["pin", "Закреплять сообщения", false]];
+  const rows = defs.map(([k, label, d]) => {
+    const cb = h("input", { type: "checkbox" }); cb.checked = c.perm?.[k] ?? d; cb.onchange = () => upGroup(c, { [`perm.${k}`]: cb.checked });
+    return h("label", { class: "sw" }, cb, h("div", {}, label));
+  });
+  modal(c.channel ? "Разрешения подписчиков" : "Разрешения участников", h("div", { class: "col" }, c.channel ? h("div", { class: "mut" }, "В канале писать могут только администраторы.") : null, ...rows), [["Готово", closeModal, true]]);
+}
+function editGroupDialog(c) {
+  const nm = h("input", { class: "f", maxlength: "60", value: c.name }), ds = h("textarea", { class: "f", rows: "3", maxlength: "300", placeholder: "Описание" }, c.desc || "");
+  modal("Название и описание", h("div", { class: "col" }, nm, ds), [["Отмена", closeModal], ["Сохранить", () => {
+    if (!nm.value.trim()) return; closeModal(); upGroup(c, { name: nm.value.trim().slice(0, 60), desc: ds.value.trim().slice(0, 300) });
+  }, true]]);
+}
+function memberMenu(e, c, uid) {
+  const adm = (c.admins || []).includes(uid), isOwn = uid === c.owner, owner = c.owner === me.uid, items = [["{user}Открыть профиль", () => showUser(uid)]];
+  if (gright(c, "admins") && !isOwn) {
+    items.push([adm ? "{edit}Изменить права администратора" : "{star}Назначить администратором", () => rightsDialog(c, uid)]);
+    if (adm) items.push(["{close}Снять с должности админа", () => upGroup(c, { admins: arrayRemove(uid), [`rights.${uid}`]: deleteField() })]);
+  }
+  if (owner && !isOwn) items.push(["{forward}Передать владение", () => confirm((users.get(uid)?.name || "Участник") + " станет владельцем. Вы останетесь администратором со всеми правами. Передать?") &&
+    upGroup(c, { owner: uid, admins: arrayUnion(uid), [`rights.${uid}`]: deleteField(), [`rights.${me.uid}`]: Object.keys(RIGHTS) })]);
+  if (gright(c, "ban") && !isOwn && (!adm || owner)) items.push(["{trash}Исключить", () => confirm("Исключить участника?") && upGroup(c, { members: arrayRemove(uid), admins: arrayRemove(uid) }), true]);
+  menuAt(e, items);
+}
+function groupInfo(box, c, media) {
+  const owner = c.owner === me.uid, who = c.channel ? "подписчиков" : "участников";
+  const add = h("input", { class: "f", placeholder: "@имя нового" });
+  const pic = av(c.name, c.avatar || "", 120);
+  if (gright(c, "info")) {
+    const file = h("input", { type: "file", accept: "image/*", class: "hidden" });
+    pic.classList.add("click"); pic.title = "Сменить фото";
+    pic.onclick = () => file.click();
+    file.onchange = async () => {
+      const f = file.files[0]; if (!f) return; note("Загружаю…", 20000);
+      try { const url = await uploadFile(f, f.name); await upGroup(c, { avatar: url }); note(""); } catch (e) { note("Не удалось: " + (e.message || e.code)); }
+    };
+    pic.append(file);
+  }
+  box.append(h("div", { class: "pbody" }, pic, h("h2", {}, c.name), h("small", { class: "mut" }, c.members.length + " " + who),
+    gright(c, "info") ? h("small", { class: "mut" }, "Нажмите на фото, чтобы сменить") : null,
+    c.desc ? h("div", { class: "mut", style: "text-align:center;margin:6px 0" }, c.desc) : null,
+    gright(c, "info") ? h("div", { class: "row" }, h("button", { class: "btn ghost", onclick: () => editGroupDialog(c) }, "Название и описание"), h("button", { class: "btn ghost", onclick: () => permDialog(c) }, "Разрешения")) : null,
+    gcanInvite(c) ? h("div", { class: "row" }, add, h("button", { class: "btn", onclick: async () => {
+      const n = add.value.trim().replace(/^@/, "").toLowerCase(); if (!n) return;
+      try {
+        const hd = await getDoc(doc(db, "handles", n)); if (!hd.exists()) return note("Не найден @" + n);
+        await updateDoc(doc(db, "groups", c.id), { members: arrayUnion(hd.data().uid) }); add.value = "";
+      } catch (e) { note("Не удалось: " + e.code); }
+    } }, "+")) : null,
+    h("div", { class: "sec" }, c.channel ? "Подписчики" : "Участники"),
+    [...c.members].sort((x, y) => (x === c.owner ? 0 : (c.admins || []).includes(x) ? 1 : 2) - (y === c.owner ? 0 : (c.admins || []).includes(y) ? 1 : 2)).map((m) => {
+      const u = users.get(m) || {}, manage = m !== me.uid && (gright(c, "admins") || gright(c, "ban") || owner);
+      return h("div", { class: "member" }, h("div", { class: "row click", style: "flex:1", onclick: () => showUser(m) }, av(u.name, u.avatar, 38),
+        h("div", {}, h("b", {}, (u.name || "…") + (m === me.uid ? " (вы)" : "")), h("small", { class: "mut" }, "@" + (u.handle || "") + (m === c.owner ? " · владелец" : (c.admins || []).includes(m) ? " · админ" : "")))),
+        manage ? h("button", { class: "round", title: "Действия", onclick: (e) => { e.stopPropagation(); memberMenu(e, c, m); } }, "⋮") : null);
+    }),
+    media,
+    owner ? h("div", { class: "mut", style: "margin-top:12px;font-size:13px" }, "Вы владелец. Чтобы выйти, передайте владение: ⋮ рядом с участником → «Передать владение».")
+      : h("button", { class: "btn ghost danger", style: "margin-top:12px", onclick: () => confirm(c.channel ? "Отписаться?" : "Покинуть группу?") && upGroup(c, { members: arrayRemove(me.uid), admins: arrayRemove(me.uid) }) }, c.channel ? "Отписаться" : "Покинуть группу")));
 }
 
 /* ---------- просмотр фото ---------- */

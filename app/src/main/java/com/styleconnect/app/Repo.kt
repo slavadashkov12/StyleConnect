@@ -24,7 +24,8 @@ enum class Step { LOADING, SIGNED_OUT, PROFILE, READY }
 data class Person(val uid: String, val name: String, val handle: String, val key: String, val keyChanged: Boolean, val bio: String = "",
     val seen: Long = 0L, val blocked: List<String> = emptyList(),
     val avatar: String = "", val group: Boolean = false,
-    val members: List<String> = emptyList(), val admins: List<String> = emptyList(), val hid: Boolean = false, val bday: String = "", val channel: Boolean = false, val hidFwd: Boolean = false)
+    val members: List<String> = emptyList(), val admins: List<String> = emptyList(), val hid: Boolean = false, val bday: String = "", val channel: Boolean = false, val hidFwd: Boolean = false,
+    val owner: String = "", val rights: Map<String, List<String>> = emptyMap(), val perm: Map<String, Boolean> = emptyMap(), val desc: String = "", val real: String = "")
 
 /** status: pending, sent, delivered or read */
 data class Message(val id: String, val text: String, val mine: Boolean, val time: Long, val status: String,
@@ -166,6 +167,7 @@ object Repo {
             0L, (doc.get("blocked") as? List<*>).orEmpty().filterIsInstance<String>(),
             doc.getString("avatar").orEmpty(), bday = doc.getString("birthday").orEmpty())
         step = Step.READY
+        listenContacts(uid)
         watch(uid)
         registerPush()
         ownList = db.collection("users").document(uid).addSnapshotListener { d, _ ->
@@ -199,7 +201,13 @@ object Repo {
                 groupIds.add(gid)
                 (g.get("pin") as? Map<*, *>)?.let { pinned[gid] = Pair(it["id"] as? String ?: "", it["text"] as? String ?: "") } ?: pinned.remove(gid)
                 g.getString("inv")?.let { invites[gid] = it }
-                people[gid] = Person(gid, g.getString("name").orEmpty(), "", "", false, "", 0L, emptyList(), "", true, members, admins, channel = g.getBoolean("ch") == true)
+                val rights = (g.get("rights") as? Map<*, *>)?.entries?.mapNotNull { e ->
+                    (e.key as? String)?.let { it to (e.value as? List<*>).orEmpty().filterIsInstance<String>() } }?.toMap().orEmpty()
+                val perm = (g.get("perm") as? Map<*, *>)?.entries?.mapNotNull { e ->
+                    (e.key as? String)?.let { k -> (e.value as? Boolean)?.let { k to it } } }?.toMap().orEmpty()
+                people[gid] = Person(gid, g.getString("name").orEmpty(), "", "", false, "", 0L, emptyList(), g.getString("avatar").orEmpty(), true, members, admins,
+                    channel = g.getBoolean("ch") == true, owner = g.getString("owner").orEmpty(), rights = rights, perm = perm,
+                    desc = g.getString("desc").orEmpty())
                 members.forEach { peek(it) }
                 if (!groupListeners.containsKey(gid))
                     groupListeners[gid] = msgs(gid).orderBy("time").limitToLast(100)
@@ -253,11 +261,11 @@ object Repo {
         if (uid == me?.uid || peekListeners.containsKey(uid)) return
         peekListeners[uid] = db.collection("users").document(uid).addSnapshotListener { doc, _ ->
             if (doc == null || !doc.exists()) return@addSnapshotListener
-            names[uid] = Person(uid, doc.getString("name").orEmpty(), doc.getString("handle").orEmpty(),
+            names[uid] = Person(uid, shown(uid, doc.getString("name").orEmpty()), doc.getString("handle").orEmpty(),
                 doc.getString("key").orEmpty(), false, doc.getString("bio").orEmpty(),
                 doc.getTimestamp("seen")?.toDate()?.time ?: 0L, emptyList(), if (doc.getBoolean("hideAvatar") == true) "" else doc.getString("avatar").orEmpty(), hid = doc.getBoolean("hideSeen") == true,
                 bday = if (doc.getBoolean("hideBirthday") == true) "" else doc.getString("birthday").orEmpty(),
-                hidFwd = doc.getBoolean("hideFwd") == true)
+                hidFwd = doc.getBoolean("hideFwd") == true, real = doc.getString("name").orEmpty())
         }
     }
 
@@ -288,9 +296,61 @@ object Repo {
             .addOnFailureListener { fail(it) }
     }
 
-    fun leaveGroup(gid: String) {
-        val uid = me?.uid ?: return
+    fun leaveGroup(gid: String): Boolean {
+        val uid = me?.uid ?: return false
+        if (people[gid]?.owner == uid) { info = "Сначала передайте владение другому участнику"; return false }
         removeMember(gid, uid)
+        return true
+    }
+
+    // ---- roles, rights and permissions in groups and channels ----
+    val ALL_RIGHTS = listOf("info", "delete", "ban", "pin", "invite", "admins")
+    private val DEFAULT_RIGHTS = listOf("info", "delete", "ban", "pin", "invite")
+
+    fun rightsOf(gid: String, uid: String): List<String> {
+        val g = people[gid] ?: return emptyList()
+        if (uid == g.owner) return ALL_RIGHTS
+        if (uid !in g.admins) return emptyList()
+        return g.rights[uid] ?: DEFAULT_RIGHTS
+    }
+    fun hasRight(gid: String, r: String): Boolean = me?.uid?.let { r in rightsOf(gid, it) } == true
+    fun isOwner(gid: String): Boolean = people[gid]?.owner == me?.uid
+    fun isAdmin(gid: String): Boolean = me?.uid?.let { it in (people[gid]?.admins ?: emptyList()) } == true
+
+    /** What an ordinary member may do. Admins may always send; pin and invite need the permission or the right. */
+    fun can(gid: String, key: String): Boolean {
+        val g = people[gid] ?: return true
+        if (isAdmin(gid)) return true
+        return when (key) {
+            "send", "media", "poll" -> !g.channel && (g.perm[key] ?: true)
+            else -> g.perm[key] ?: false
+        }
+    }
+    fun canPin(gid: String) = hasRight(gid, "pin") || people[gid]?.perm?.get("pin") == true
+    fun canInvite(gid: String) = hasRight(gid, "invite") || people[gid]?.perm?.get("invite") == true
+
+    fun setAdmin(gid: String, uid: String, rights: List<String>?) {
+        val g = db.collection("groups").document(gid)
+        if (rights == null) g.update("admins", FieldValue.arrayRemove(uid), "rights.$uid", FieldValue.delete())
+        else g.update("admins", FieldValue.arrayUnion(uid), "rights.$uid", rights)
+            .addOnFailureListener { fail(it) }
+    }
+
+    fun transferOwner(gid: String, uid: String) {
+        val mine = me?.uid ?: return
+        db.collection("groups").document(gid).update("owner", uid, "admins", FieldValue.arrayUnion(uid),
+            "rights.$uid", FieldValue.delete(), "rights.$mine", ALL_RIGHTS)
+            .addOnFailureListener { fail(it) }
+    }
+
+    fun setPerm(gid: String, key: String, on: Boolean) {
+        db.collection("groups").document(gid).update("perm.$key", on).addOnFailureListener { fail(it) }
+    }
+
+    fun editGroup(gid: String, name: String, desc: String) {
+        if (name.isBlank()) return
+        db.collection("groups").document(gid).update("name", name.trim().take(60), "desc", desc.trim().take(300))
+            .addOnFailureListener { fail(it) }
     }
 
     fun chatId(other: String) = listOf(me!!.uid, other).sorted().joinToString("_")
@@ -306,13 +366,13 @@ object Repo {
             val first = known.getString(other, null)
             if (first == null) known.edit().putString(other, key).apply()
             val self = other == me?.uid
-            people[other] = Person(other, if (self) "Избранное" else doc.getString("name").orEmpty(),
+            people[other] = Person(other, if (self) "Избранное" else shown(other, doc.getString("name").orEmpty()),
                 doc.getString("handle").orEmpty(), key, !self && first != null && first != key,
                 doc.getString("bio").orEmpty(), doc.getTimestamp("seen")?.toDate()?.time ?: 0L,
                 (doc.get("blocked") as? List<*>).orEmpty().filterIsInstance<String>(),
                 if (doc.getBoolean("hideAvatar") == true) "" else doc.getString("avatar").orEmpty(), hid = doc.getBoolean("hideSeen") == true,
                 bday = if (doc.getBoolean("hideBirthday") == true) "" else doc.getString("birthday").orEmpty(),
-                hidFwd = doc.getBoolean("hideFwd") == true)
+                hidFwd = doc.getBoolean("hideFwd") == true, real = doc.getString("name").orEmpty())
             decrypt(other)
         }
         val list = db.collection("chats").document(chat).collection("messages").orderBy("time").limitToLast(100)
@@ -368,7 +428,7 @@ object Repo {
     fun pinMessage(other: String, m: Message?) {
         val value: Any = if (m == null) FieldValue.delete() else mapOf("id" to m.id, "text" to previewText(m).take(100))
         if (isGroup(other)) db.collection("groups").document(other).update("pin", value)
-            .addOnFailureListener { info = "Закреплять в группе могут только админы" }
+            .addOnFailureListener { info = "У вас нет права закреплять сообщения" }
         else {
             val chat = chatId(other)
             db.collection("chats").document(chat).set(mapOf("members" to chat.split("_"), "pin" to value), SetOptions.merge())
@@ -395,6 +455,36 @@ object Repo {
         db.collection("groups").document(gid).update(mapOf("members" to FieldValue.arrayUnion(uid), "jc" to m.groupValues[2]))
             .addOnSuccessListener { info = ""; done(gid) }
             .addOnFailureListener { info = "Ссылка недействительна или устарела" }
+    }
+
+    // ---- own contact list: people saved with a name of your choice (visible only to you) ----
+    var contacts by mutableStateOf<Map<String, String>>(emptyMap())
+    private var contactsReg: ListenerRegistration? = null
+
+    private fun contactsDoc(uid: String) = db.collection("users").document(uid).collection("private").document("contacts")
+    private fun shown(uid: String, real: String) = contacts[uid]?.takeIf { it.isNotBlank() } ?: real
+
+    private fun listenContacts(uid: String) {
+        contactsReg?.remove()
+        contactsReg = contactsDoc(uid).addSnapshotListener { d, _ ->
+            contacts = (d?.get("n") as? Map<*, *>)?.entries?.mapNotNull { e ->
+                (e.key as? String)?.let { it to (e.value as? String).orEmpty() } }?.toMap().orEmpty()
+            val self = me?.uid
+            people.entries.toList().forEach { (k, p) -> if (!p.group && k != self) people[k] = p.copy(name = shown(k, p.real.ifEmpty { p.name })) }
+            names.entries.toList().forEach { (k, p) -> if (k != self) names[k] = p.copy(name = shown(k, p.real.ifEmpty { p.name })) }
+            contacts.keys.forEach { peek(it) }
+        }
+    }
+
+    /** alias == null removes the contact; an empty alias saves it under the real name. */
+    fun setContact(uid: String, alias: String?) {
+        val me = me?.uid ?: return
+        val v: Any = if (alias == null) FieldValue.delete() else alias.trim().take(60)
+        contactsDoc(me).set(mapOf("n" to mapOf(uid to v)), SetOptions.merge()).addOnFailureListener { fail(it) }
+    }
+
+    fun setGroupAvatar(gid: String, url: String) {
+        db.collection("groups").document(gid).update("avatar", url).addOnFailureListener { fail(it) }
     }
 
     fun setFlag(field: String, on: Boolean) {
@@ -502,7 +592,7 @@ object Repo {
         fields["text"] = m.text
         fields["fwd"] = authorOf(m, chat)
         (if (m.mine) me?.uid else m.from.ifEmpty { chat })?.let { if (!isGroup(it)) fields["fwdUid"] = it }
-        if (m.opts.isNotEmpty()) { fields["kind"] = "poll"; fields["opts"] = m.opts }
+        if (m.opts.isNotEmpty()) { fields["kind"] = "poll"; fields["opts"] = m.opts; if (m.votes.isNotEmpty()) fields["votes"] = m.votes }
         if (m.url.isNotEmpty()) {
             fields["url"] = m.url
             fields["fname"] = if (m.voice) "voice" else m.fname
