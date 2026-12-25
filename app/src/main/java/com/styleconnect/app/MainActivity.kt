@@ -1331,8 +1331,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    @OptIn(ExperimentalFoundationApi::class)
-
     private fun addStory(uri: Uri) {
         if (!Cloud.ready) { Repo.info = "Загрузка файлов пока не настроена"; return }
         Repo.info = "Загружаю историю…"
@@ -1467,6 +1465,7 @@ class MainActivity : ComponentActivity() {
             confirmButton = { TextButton(onClick = { showViews = false }) { Text("Закрыть") } })
     }
 
+    @OptIn(ExperimentalFoundationApi::class)
     @Composable
     private fun Chats() {
         var search by remember { mutableStateOf("") }
