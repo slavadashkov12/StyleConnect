@@ -168,6 +168,7 @@ object Repo {
             doc.getString("avatar").orEmpty(), bday = doc.getString("birthday").orEmpty())
         step = Step.READY
         listenContacts(uid)
+        Stories.start(uid)
         watch(uid)
         registerPush()
         ownList = db.collection("users").document(uid).addSnapshotListener { d, _ ->
@@ -763,6 +764,7 @@ object Repo {
     }
 
     fun signOut() {
+        Stories.stop()
         ownList?.remove(); ownList = null; muted = emptySet(); cleared.clear()
         chatList?.remove(); chatList = null
         groupList?.remove(); groupList = null

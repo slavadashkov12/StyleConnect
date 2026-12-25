@@ -14,7 +14,17 @@
 *{box-sizing:border-box}html,body{height:100%;margin:0}
 body{font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;background:var(--bg);color:var(--text);overflow:hidden}
 button{font:inherit;cursor:pointer}a{color:var(--accent)}
-.hidden{display:none!important}.mut{color:var(--muted)}.click{cursor:pointer}.col{display:flex;flex-direction:column;gap:10px}.col>*{flex-shrink:0}.card input,.card textarea{user-select:text;-webkit-user-select:text}.row{display:flex;gap:10px;align-items:center}
+.hidden{display:none!important}.mut{color:var(--muted)}.click{cursor:pointer}#stories{display:flex;gap:12px;padding:6px 12px 8px;overflow-x:auto;flex:none}#stories:empty{display:none}
+.sbub{position:relative;display:flex;flex-direction:column;align-items:center;width:62px;cursor:pointer;flex:none}.sbub small{font-size:12px;color:var(--muted);max-width:62px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;margin-top:3px}
+.sbub .ring{border:2px solid var(--line);border-radius:50%;padding:2px}.sbub.new .ring{border-color:var(--accent)}
+.splus{position:absolute;right:4px;top:34px;width:20px;height:20px;border-radius:50%;background:var(--accent);color:#fff;text-align:center;line-height:20px;font-weight:700}
+.story{position:fixed;inset:0;z-index:50;background:#000;display:flex;align-items:center;justify-content:center}
+.smedia{position:absolute;inset:0;display:flex;align-items:center;justify-content:center}.smedia img,.smedia video{max-width:100%;max-height:100%}
+.szl,.szr{position:absolute;top:70px;bottom:70px;width:33%}.szl{left:0}.szr{right:0;width:67%}
+.stop{position:absolute;left:0;right:0;top:0;padding:10px 14px;z-index:2;color:#fff}.shead{display:flex;align-items:center;gap:10px;margin-top:8px}.shead>div:nth-child(2){flex:1}.shead small{display:block;opacity:.8}.shead .round{color:#fff}
+.sbars{display:flex;gap:4px}.sbars i{flex:1;height:3px;border-radius:2px;background:#fff5;overflow:hidden}.sbars i b{display:block;height:100%;width:0;background:#fff}.sbars i.done b{width:100%}
+.sfoot{position:absolute;left:0;right:0;bottom:0;padding:14px;display:flex;gap:10px;justify-content:center;z-index:2}
+.col{display:flex;flex-direction:column;gap:10px}.col>*{flex-shrink:0}.card input,.card textarea{user-select:text;-webkit-user-select:text}.row{display:flex;gap:10px;align-items:center}
 .err{color:var(--danger);font-size:13px;min-height:1em}
 #login,#profile{height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px}
 .logo{width:96px;height:96px;border-radius:22px;display:block;box-shadow:0 8px 24px #0a6cff44}
@@ -170,6 +180,7 @@ mark{background:none;color:var(--accent);font-weight:600}
     <input id="search" placeholder="Поиск. Чтобы найти человека — @имя и Enter">
     <div id="upd" class="hidden"></div>
     <div id="note"></div>
+    <div id="stories"></div>
     <div id="list"></div>
   </aside>
   <section id="main">

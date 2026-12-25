@@ -184,6 +184,7 @@ async function checkUpdate() {
 }
 
 function stopAll() {
+  stopStories();
   stops.forEach((f) => f()); stops = [];
   userStops.forEach((f) => f()); userStops.clear();
   chats.forEach((c) => c.pv && c.pv());
@@ -229,7 +230,7 @@ function renderMe() {
 
 /* ---------- запуск ---------- */
 function start() {
-  show("app"); renderMe(); watchUser(me.uid); watchCalls(); watchContacts();
+  show("app"); renderMe(); watchUser(me.uid); watchCalls(); watchContacts(); watchStories();
   try { Notification.requestPermission(); } catch (e) {}
   stops.push(onSnapshot(query(collection(db, "chats"), where("members", "array-contains", me.uid)), (s) => {
     s.docs.forEach((d) => {
@@ -445,7 +446,7 @@ function menuAt(e, items, extra) {
   menuEl.style.top = Math.max(4, Math.min(e.clientY, innerHeight - r.height - 4)) + "px";
 }
 document.addEventListener("click", (e) => { if (menuEl && !menuEl.contains(e.target)) closeMenu(); }, true);
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeMenu(); closeModal(); $("zoom").classList.add("hidden"); } });
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") { closeStory(); closeMenu(); closeModal(); $("zoom").classList.add("hidden"); } });
 
 $("menuBtn").onclick = (e) => {
   e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect();
@@ -774,6 +775,94 @@ function pollDialog() {
     closeModal(); await post({ text: q.value.trim(), kind: "poll", opts: list }).catch((e) => note("Не удалось: " + e.code));
   }, true]]);
 }
+/* ---------- истории (24 часа) ---------- */
+const DAY = 864e5;
+let stories = new Map(), storiesStop = null, storyEl = null, storyTimer = null;
+const storiesOf = (uid) => (stories.get(uid) || []).filter((x) => x.t > Date.now() - DAY);
+function watchStories() {
+  stopStories();
+  storiesStop = onSnapshot(query(collection(db, "stories"), where("created", ">", new Date(Date.now() - DAY))), (s) => {
+    const m = new Map();
+    s.docs.forEach((d) => {
+      const x = d.data(); if (!x.uid || !x.url) return;
+      const t = x.created?.toMillis ? x.created.toMillis() : Date.now();
+      if (!m.has(x.uid)) m.set(x.uid, []);
+      m.get(x.uid).push({ id: d.id, ref: d.ref, uid: x.uid, url: x.url, video: !!x.video, t, views: Object.keys(x.views || {}) });
+      if (x.uid !== me.uid) watchUser(x.uid);
+    });
+    m.forEach((a) => a.sort((p, q) => p.t - q.t));
+    stories = m; renderStories();
+  }, () => {});
+  getDocs(query(collection(db, "stories"), where("uid", "==", me.uid))).then((s) => s.docs.forEach((d) => {
+    const t = d.data().created?.toMillis?.(); if (t && t < Date.now() - DAY) deleteDoc(d.ref).catch(() => {});
+  })).catch(() => {});
+}
+function stopStories() { if (storiesStop) storiesStop(); storiesStop = null; stories = new Map(); closeStory(); const b = $("stories"); if (b) b.innerHTML = ""; }
+function renderStories() {
+  const box = $("stories"); if (!box || !me) return;
+  box.innerHTML = "";
+  const mine = storiesOf(me.uid), u0 = users.get(me.uid) || me;
+  const bubble = (uid, name, url, unseen, label, extra) => {
+    const a = av(name, url, 48);
+    const w = h("div", { class: "sbub" + (unseen ? " new" : ""), onclick: () => openStory(uid) }, h("div", { class: "ring" }, a), h("small", {}, label), extra || null);
+    return w;
+  };
+  const file = h("input", { type: "file", accept: "image/*,video/*", class: "hidden", onchange: async () => {
+    const f = file.files[0]; file.value = ""; if (!f) return;
+    if (f.size > 10 * 1024 * 1024) return note("Файл больше 10 МБ");
+    note("Загружаю историю…", 20000);
+    try {
+      const url = await uploadFile(f, f.name);
+      await addDoc(collection(db, "stories"), { uid: me.uid, url, video: f.type.startsWith("video"), created: serverTimestamp() });
+      note("");
+    } catch (e) { note("Не удалось добавить историю: " + (e.code || e.message)); }
+  } });
+  const plus = h("span", { class: "splus", title: "Добавить историю", onclick: (e) => { e.stopPropagation(); file.click(); } }, "+");
+  const my = bubble(mine.length ? me.uid : "", u0.name, u0.avatar, false, "Моя", plus);
+  if (!mine.length) my.onclick = () => file.click();
+  box.append(file, my);
+  [...stories.keys()].filter((u) => u !== me.uid && storiesOf(u).length)
+    .sort((a, b) => {
+      const ua = storiesOf(a).some((x) => !x.views.includes(me.uid)), ub = storiesOf(b).some((x) => !x.views.includes(me.uid));
+      return ub - ua || storiesOf(b).at(-1).t - storiesOf(a).at(-1).t;
+    })
+    .forEach((uid) => { const u = users.get(uid) || {}; box.append(bubble(uid, u.name || "?", u.avatar, storiesOf(uid).some((x) => !x.views.includes(me.uid)), u.name || "…")); });
+}
+function closeStory() { clearTimeout(storyTimer); if (storyEl) { storyEl.remove(); storyEl = null; renderStories(); } }
+function openStory(uid) {
+  const list = storiesOf(uid); if (!list.length) return;
+  closeStory();
+  let i = Math.max(0, list.findIndex((x) => !x.views.includes(me.uid)));
+  const bars = h("div", { class: "sbars" }), media = h("div", { class: "smedia" });
+  const u = users.get(uid) || {}, mineS = uid === me.uid;
+  const info = h("div", { class: "shead" }, av(u.name || "?", u.avatar, 36), h("div", {}, h("b", {}, mineS ? "Моя история" : (u.name || "…")), h("small", { class: "when" })),
+    h("button", { class: "round", onclick: closeStory }, "✕"));
+  const foot = h("div", { class: "sfoot" });
+  storyEl = h("div", { class: "story" }, media, h("div", { class: "szl", onclick: () => go(i - 1) }), h("div", { class: "szr", onclick: () => go(i + 1) }), h("div", { class: "stop" }, bars, info), foot);
+  document.body.append(storyEl);
+  function go(n) {
+    clearTimeout(storyTimer);
+    if (n < 0) n = 0;
+    if (n >= list.length) return closeStory();
+    i = n; const s = list[i];
+    bars.innerHTML = ""; list.forEach((_, k) => bars.append(h("i", { class: k < i ? "done" : k === i ? "cur" : "" }, h("b", {}))));
+    info.querySelector(".when").textContent = hhmm(s.t);
+    media.innerHTML = "";
+    const dur = (ms2) => { const b = bars.children[i]?.firstChild; if (b) { b.style.transition = "none"; b.style.width = "0"; void b.offsetWidth; b.style.transition = `width ${ms2}ms linear`; b.style.width = "100%"; } };
+    if (s.video) {
+      const v = h("video", { src: s.url, autoplay: "", playsinline: "" }); v.onended = () => go(i + 1);
+      v.onloadedmetadata = () => dur((v.duration || 10) * 1000); media.append(v); v.play().catch(() => {});
+    } else { media.append(h("img", { src: small(s.url, 1200) })); dur(5000); storyTimer = setTimeout(() => go(i + 1), 5000); }
+    if (!mineS && !s.views.includes(me.uid)) updateDoc(s.ref, { [`views.${me.uid}`]: true }).catch(() => {});
+    foot.innerHTML = "";
+    if (mineS) {
+      foot.append(h("button", { class: "btn ghost", onclick: () => modal("Просмотры", h("div", { class: "col" }, s.views.length ? s.views.map((x) => { watchUser(x); return h("div", {}, users.get(x)?.name || "…"); }) : [h("div", { class: "mut" }, "Пока никто не смотрел")]), [["Закрыть", closeModal, true]]) }, "👁 Просмотры: " + s.views.length),
+        h("button", { class: "btn ghost danger", onclick: () => { deleteDoc(s.ref).catch((e) => note("Не удалось: " + e.code)); closeStory(); } }, "Удалить"));
+    }
+  }
+  go(i);
+}
+
 let vAudio = null, vBtn = null;
 function voiceEl(m) {
   const seed = [...(m.url || "x")].reduce((a, ch) => (a * 31 + ch.charCodeAt(0)) >>> 0, 7);

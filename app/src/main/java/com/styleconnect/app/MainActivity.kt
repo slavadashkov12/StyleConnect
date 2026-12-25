@@ -9,6 +9,7 @@ import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.foundation.Canvas
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.animation.core.animateFloat
@@ -139,6 +140,7 @@ private fun clock(time: Long) = SimpleDateFormat("HH:mm", Locale("ru")).format(D
 class MainActivity : ComponentActivity() {
     private var open by mutableStateOf<String?>(null)
     private var viewer by mutableStateOf<String?>(null)
+    private var storyView by mutableStateOf<String?>(null)
     private val askNotifications = registerForActivityResult(ActivityResultContracts.RequestPermission()) {}
     private var profile by mutableStateOf<String?>(null)
     private var tab by mutableStateOf(0)
@@ -668,6 +670,7 @@ class MainActivity : ComponentActivity() {
             }
             profile?.let { UserProfile(it) }
             viewer?.let { Viewer(it) }
+            storyView?.let { StoryViewer(it) }
         }
     }
 
@@ -1329,6 +1332,141 @@ class MainActivity : ComponentActivity() {
     }
 
     @OptIn(ExperimentalFoundationApi::class)
+
+    private fun addStory(uri: Uri) {
+        if (!Cloud.ready) { Repo.info = "Загрузка файлов пока не настроена"; return }
+        Repo.info = "Загружаю историю…"
+        Cloud.upload(this, uri) { r, err ->
+            if (r == null) Repo.info = err ?: "Не удалось загрузить"
+            else { Repo.info = ""; Stories.post(r.url, !r.image) }
+        }
+    }
+
+    @Composable
+    private fun StoriesBar() {
+        val me = Repo.me ?: return
+        val colors = MaterialTheme.colorScheme
+        var chooser by remember { mutableStateOf(false) }
+        val pickImg = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) addStory(uri) }
+        val pickVid = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri -> if (uri != null) addStory(uri) }
+        val mine = Stories.active(me.uid)
+        val others = Stories.items.keys.filter { it != me.uid && Stories.active(it).isNotEmpty() }
+            .sortedWith(compareByDescending<String> { u -> Stories.active(u).any { me.uid !in it.views } }
+                .thenByDescending { u -> Stories.active(u).last().time })
+        LazyRow(Modifier.padding(bottom = 4.dp), contentPadding = PaddingValues(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            item(key = "my-story") {
+                Column(Modifier.width(64.dp).clickable { if (mine.isEmpty()) chooser = true else storyView = me.uid }, horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box {
+                        Box(Modifier.size(58.dp).border(2.dp, if (mine.isEmpty()) colors.outlineVariant else colors.primary, CircleShape).padding(3.dp)) {
+                            Avatar(me.name, 52, url = me.avatar)
+                        }
+                        Box(Modifier.align(Alignment.BottomEnd).size(22.dp).background(colors.primary, CircleShape)
+                            .clickable { chooser = true }, Alignment.Center) { Ico("plus", 14.dp, colors.onPrimary) }
+                    }
+                    Text("Моя", fontSize = 12.sp, maxLines = 1, color = colors.onSurfaceVariant)
+                }
+            }
+            items(others, key = { "st-$it" }) { u ->
+                val p = Repo.person(u)
+                val unseen = Stories.active(u).any { me.uid !in it.views }
+                Column(Modifier.width(64.dp).clickable { storyView = u }, horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.size(58.dp).border(2.dp, if (unseen) colors.primary else colors.outlineVariant, CircleShape).padding(3.dp)) {
+                        Avatar(p?.name ?: "?", 52, url = p?.avatar ?: "")
+                    }
+                    Text(p?.name ?: "…", fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, color = colors.onSurfaceVariant)
+                }
+            }
+        }
+        if (chooser) AlertDialog(onDismissRequest = { chooser = false },
+            title = { Text("Новая история") },
+            text = { Text("История видна всем в приложении 24 часа. Файл до 10 МБ.") },
+            confirmButton = { TextButton(onClick = { chooser = false; pickImg.launch("image/*") }) { Text("Фото") } },
+            dismissButton = { TextButton(onClick = { chooser = false; pickVid.launch("video/*") }) { Text("Видео") } })
+    }
+
+    @Composable
+    private fun StoryViewer(uid: String) {
+        val me = Repo.me ?: return
+        val list = Stories.active(uid)
+        if (list.isEmpty()) { LaunchedEffect(Unit) { storyView = null }; return }
+        BackHandler { storyView = null }
+        var idx by remember(uid) { mutableIntStateOf(list.indexOfFirst { me.uid !in it.views }.coerceAtLeast(0)) }
+        if (idx >= list.size) idx = list.size - 1
+        val s = list[idx]
+        val mineStory = uid == me.uid
+        var progress by remember(s.id) { mutableFloatStateOf(0f) }
+        var paused by remember { mutableStateOf(false) }
+        var showViews by remember { mutableStateOf(false) }
+        val videoRef = remember(s.id) { arrayOfNulls<android.widget.VideoView>(1) }
+        fun next() { if (idx < list.size - 1) idx++ else storyView = null }
+        fun prev() { if (idx > 0) idx-- }
+        LaunchedEffect(s.id) {
+            Stories.view(s)
+            progress = 0f
+            if (!s.video) {
+                while (progress < 1f) { delay(50); if (!paused && !showViews) progress += 50f / 5000f }
+                next()
+            } else {
+                while (true) {
+                    delay(100)
+                    val v = videoRef[0]
+                    if (v != null && v.duration > 0) progress = v.currentPosition / v.duration.toFloat()
+                }
+            }
+        }
+        LaunchedEffect(paused, showViews) { videoRef[0]?.let { if (paused || showViews) it.pause() else it.start() } }
+        val p = if (mineStory) me else Repo.person(uid)
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            if (s.video) {
+                androidx.compose.ui.viewinterop.AndroidView(factory = { ctx ->
+                    android.widget.VideoView(ctx).apply {
+                        setVideoURI(Uri.parse(s.url))
+                        setOnPreparedListener { start() }
+                        setOnCompletionListener { next() }
+                        videoRef[0] = this
+                    }
+                }, modifier = Modifier.fillMaxSize())
+            } else {
+                val b = rememberBitmap(s.url.replace("/upload/", "/upload/w_1080,q_auto/"))
+                if (b == null) CircularProgressIndicator(Modifier.align(Alignment.Center), color = Color.White)
+                else Image(b.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Fit)
+            }
+            Box(Modifier.fillMaxSize().pointerInput(s.id) {
+                detectTapGestures(
+                    onPress = { paused = true; tryAwaitRelease(); paused = false },
+                    onTap = { o -> if (o.x < size.width / 3f) prev() else next() })
+            })
+            Column(Modifier.align(Alignment.TopStart).fillMaxWidth().statusBarsPadding().padding(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    list.forEachIndexed { i, _ ->
+                        Box(Modifier.weight(1f).height(3.dp).clip(CircleShape).background(Color(0x55FFFFFF))) {
+                            Box(Modifier.fillMaxHeight().fillMaxWidth(if (i < idx) 1f else if (i == idx) progress.coerceIn(0f, 1f) else 0f).background(Color.White))
+                        }
+                    }
+                }
+                Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Avatar(p?.name ?: "?", 36, url = p?.avatar ?: "")
+                    Column(Modifier.weight(1f).padding(start = 10.dp)) {
+                        Text(if (mineStory) "Моя история" else p?.name ?: "…", color = Color.White, fontWeight = FontWeight.SemiBold)
+                        Text(clock(s.time), color = Color(0xCCFFFFFF), fontSize = 12.sp)
+                    }
+                    TextButton(onClick = { storyView = null }) { Ico("close", 26.dp, Color.White) }
+                }
+            }
+            if (mineStory) Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(12.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { showViews = true }, modifier = Modifier.weight(1f)) {
+                    Ico("eye", 20.dp, Color.White); Spacer(Modifier.width(6.dp)); Text("Просмотры: " + s.views.size, color = Color.White)
+                }
+                TextButton(onClick = { Stories.delete(s) }) { Ico("trash", 22.dp, Color.White) }
+            }
+        }
+        if (showViews) AlertDialog(onDismissRequest = { showViews = false },
+            title = { Text("Просмотры") },
+            text = { Column { if (s.views.isEmpty()) Text("Пока никто не смотрел") else s.views.forEach { u -> Repo.peek(u); Text(Repo.person(u)?.name ?: "…", Modifier.padding(vertical = 4.dp)) } } },
+            confirmButton = { TextButton(onClick = { showViews = false }) { Text("Закрыть") } })
+    }
+
     @Composable
     private fun Chats() {
         var search by remember { mutableStateOf("") }
@@ -1378,6 +1516,7 @@ class MainActivity : ComponentActivity() {
                     Repo.find(search) { search = ""; open = it }
                 }) { Text("Найти") }
             }
+            StoriesBar()
             Row(Modifier.horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(bottom = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("Все", "Личные", "Группы", "Каналы", "Новые").forEachIndexed { i, t ->
