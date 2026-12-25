@@ -10,6 +10,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.compositeOver
 import androidx.compose.animation.core.animateFloat
@@ -1395,6 +1396,8 @@ class MainActivity : ComponentActivity() {
         var progress by remember(s.id) { mutableFloatStateOf(0f) }
         var paused by remember { mutableStateOf(false) }
         var showViews by remember { mutableStateOf(false) }
+        var typing by remember { mutableStateOf(false) }
+        var reply by remember(s.id) { mutableStateOf("") }
         val videoRef = remember(s.id) { arrayOfNulls<android.widget.VideoView>(1) }
         fun next() { if (idx < list.size - 1) idx++ else storyView = null }
         fun prev() { if (idx > 0) idx-- }
@@ -1402,7 +1405,7 @@ class MainActivity : ComponentActivity() {
             Stories.view(s)
             progress = 0f
             if (!s.video) {
-                while (progress < 1f) { delay(50); if (!paused && !showViews) progress += 50f / 5000f }
+                while (progress < 1f) { delay(50); if (!paused && !showViews && !typing) progress += 50f / 5000f }
                 next()
             } else {
                 while (true) {
@@ -1412,7 +1415,7 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
-        LaunchedEffect(paused, showViews) { videoRef[0]?.let { if (paused || showViews) it.pause() else it.start() } }
+        LaunchedEffect(paused, showViews, typing) { videoRef[0]?.let { if (paused || showViews || typing) it.pause() else it.start() } }
         val p = if (mineStory) me else Repo.person(uid)
         Box(Modifier.fillMaxSize().background(Color.Black)) {
             if (s.video) {
@@ -1454,14 +1457,26 @@ class MainActivity : ComponentActivity() {
             if (mineStory) Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding().padding(12.dp),
                 verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = { showViews = true }, modifier = Modifier.weight(1f)) {
-                    Ico("eye", 20.dp, Color.White); Spacer(Modifier.width(6.dp)); Text("Просмотры: " + s.views.size, color = Color.White)
+                    Ico("eye", 20.dp, Color.White); Spacer(Modifier.width(6.dp)); Text("Просмотры: " + s.views.size + "  ♥ " + s.likes.size, color = Color.White)
                 }
                 TextButton(onClick = { Stories.delete(s) }) { Ico("trash", 22.dp, Color.White) }
+            } else Row(Modifier.align(Alignment.BottomCenter).fillMaxWidth().imePadding().navigationBarsPadding().padding(10.dp),
+                verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.weight(1f).clip(RoundedCornerShape(24.dp)).background(Color(0x66000000)).padding(horizontal = 14.dp, vertical = 4.dp)) {
+                    Input(reply, { reply = it }, "Ответить на историю…", Modifier.fillMaxWidth().onFocusChanged { typing = it.isFocused }, 1)
+                }
+                if (reply.isNotBlank()) TextButton(onClick = {
+                    Repo.sendStoryReply(uid, reply.trim(), s.video); reply = ""; typing = false; Repo.info = ""; next()
+                }) { Ico("send", 26.dp, Color.White) }
+                val liked = me.uid in s.likes
+                TextButton(onClick = { Stories.like(s, !liked) }) {
+                    Text(if (liked) "♥" else "♡", color = if (liked) Color(0xFFFF4D6D) else Color.White, fontSize = 30.sp)
+                }
             }
         }
         if (showViews) AlertDialog(onDismissRequest = { showViews = false },
             title = { Text("Просмотры") },
-            text = { Column { if (s.views.isEmpty()) Text("Пока никто не смотрел") else s.views.forEach { u -> Repo.peek(u); Text(Repo.person(u)?.name ?: "…", Modifier.padding(vertical = 4.dp)) } } },
+            text = { Column { if (s.views.isEmpty()) Text("Пока никто не смотрел") else s.views.forEach { u -> Repo.peek(u); Text((Repo.person(u)?.name ?: "…") + (if (u in s.likes) "  ♥" else ""), Modifier.padding(vertical = 4.dp)) } } },
             confirmButton = { TextButton(onClick = { showViews = false }) { Text("Закрыть") } })
     }
 

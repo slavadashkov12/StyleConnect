@@ -11,7 +11,7 @@ import com.google.firebase.firestore.ListenerRegistration
 object Stories {
     const val DAY = 24L * 60 * 60 * 1000
 
-    class Story(val id: String, val uid: String, val url: String, val video: Boolean, val time: Long, val views: Set<String>)
+    class Story(val id: String, val uid: String, val url: String, val video: Boolean, val time: Long, val views: Set<String>, val likes: Set<String> = emptySet())
 
     val items = mutableStateMapOf<String, List<Story>>()
     private var reg: ListenerRegistration? = null
@@ -32,7 +32,8 @@ object Stories {
                 val url = d.getString("url") ?: return@mapNotNull null
                 val t = d.getDate("created", DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)?.time ?: System.currentTimeMillis()
                 val v = (d.get("views") as? Map<*, *>)?.keys?.filterIsInstance<String>()?.toSet().orEmpty()
-                Story(d.id, u, url, d.getBoolean("video") == true, t, v)
+                val l = (d.get("likes") as? Map<*, *>)?.keys?.filterIsInstance<String>()?.toSet().orEmpty()
+                Story(d.id, u, url, d.getBoolean("video") == true, t, v, l)
             }
             val grouped = all.groupBy { it.uid }.mapValues { e -> e.value.sortedBy { it.time } }
             items.keys.toList().filter { it !in grouped }.forEach { items.remove(it) }
@@ -61,6 +62,11 @@ object Stories {
         val uid = Repo.me?.uid ?: return
         if (uid == s.uid || uid in s.views) return
         db.collection("stories").document(s.id).update("views.$uid", true)
+    }
+
+    fun like(s: Story, on: Boolean) {
+        val uid = Repo.me?.uid ?: return
+        db.collection("stories").document(s.id).update("likes.$uid", if (on) true else FieldValue.delete())
     }
 
     fun delete(s: Story) { db.collection("stories").document(s.id).delete() }

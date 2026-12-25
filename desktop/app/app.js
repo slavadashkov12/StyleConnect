@@ -787,7 +787,7 @@ function watchStories() {
       const x = d.data(); if (!x.uid || !x.url) return;
       const t = x.created?.toMillis ? x.created.toMillis() : Date.now();
       if (!m.has(x.uid)) m.set(x.uid, []);
-      m.get(x.uid).push({ id: d.id, ref: d.ref, uid: x.uid, url: x.url, video: !!x.video, t, views: Object.keys(x.views || {}) });
+      m.get(x.uid).push({ id: d.id, ref: d.ref, uid: x.uid, url: x.url, video: !!x.video, t, views: Object.keys(x.views || {}), likes: Object.keys(x.likes || {}) });
       if (x.uid !== me.uid) watchUser(x.uid);
     });
     m.forEach((a) => a.sort((p, q) => p.t - q.t));
@@ -856,8 +856,25 @@ function openStory(uid) {
     if (!mineS && !s.views.includes(me.uid)) updateDoc(s.ref, { [`views.${me.uid}`]: true }).catch(() => {});
     foot.innerHTML = "";
     if (mineS) {
-      foot.append(h("button", { class: "btn ghost", onclick: () => modal("Просмотры", h("div", { class: "col" }, s.views.length ? s.views.map((x) => { watchUser(x); return h("div", {}, users.get(x)?.name || "…"); }) : [h("div", { class: "mut" }, "Пока никто не смотрел")]), [["Закрыть", closeModal, true]]) }, "👁 Просмотры: " + s.views.length),
+      foot.append(h("button", { class: "btn ghost", onclick: () => modal("Просмотры", h("div", { class: "col" }, s.views.length ? s.views.map((x) => { watchUser(x); return h("div", {}, (users.get(x)?.name || "…") + (s.likes.includes(x) ? "  ♥" : "")); }) : [h("div", { class: "mut" }, "Пока никто не смотрел")]), [["Закрыть", closeModal, true]]) }, "👁 " + s.views.length + "  ♥ " + s.likes.length),
         h("button", { class: "btn ghost danger", onclick: () => { deleteDoc(s.ref).catch((e) => note("Не удалось: " + e.code)); closeStory(); } }, "Удалить"));
+    } else {
+      const liked = s.likes.includes(me.uid);
+      const inp = h("input", { class: "f", style: "max-width:none;flex:1;background:#0008;color:#fff;border-color:#fff3", maxlength: "500", placeholder: "Ответить на историю…" });
+      const pauseNow = () => { clearTimeout(storyTimer); const v = media.querySelector("video"); if (v) v.pause(); const b = bars.children[i]?.firstChild; if (b) { const w = getComputedStyle(b).width; b.style.transition = "none"; b.style.width = w; } };
+      inp.onfocus = pauseNow;
+      inp.onblur = () => { if (!inp.value.trim() && storyEl) go(i); };
+      inp.onkeydown = async (e) => {
+        e.stopPropagation();
+        if (e.key === "Escape") return closeStory();
+        if (e.key !== "Enter" || !inp.value.trim()) return;
+        const id = chatIdOf(me.uid, uid); watchUser(uid);
+        if (!chats.has(id)) upsert(id, { group: false, other: uid, typing: {}, order: Date.now(), path: `chats/${id}/messages` });
+        const txt = inp.value.trim(); inp.value = "";
+        try { await post({ text: txt, reply: { name: "История", text: s.video ? "🎬 История" : "📷 История" } }, chats.get(id)); note("Ответ отправлен", 2500); } catch (er) { note("Не удалось отправить: " + (er.code || er.message)); }
+        go(i + 1);
+      };
+      foot.append(inp, h("button", { class: "btn ghost", style: "font-size:22px;padding:6px 14px;color:" + (liked ? "#ff4d6d" : "#fff"), title: "Нравится", onclick: () => updateDoc(s.ref, { [`likes.${me.uid}`]: liked ? deleteField() : true }).then(() => { s.likes = liked ? s.likes.filter((x) => x !== me.uid) : [...s.likes, me.uid]; go(i); }).catch((e) => note("Не удалось: " + e.code)) }, liked ? "♥" : "♡"));
     }
   }
   go(i);

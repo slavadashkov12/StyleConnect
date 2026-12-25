@@ -621,6 +621,10 @@ object Repo {
         post(to, fields)
     }
 
+    fun sendStoryReply(other: String, text: String, video: Boolean) {
+        post(other, mapOf("text" to text, "reply" to mapOf("name" to "История", "text" to (if (video) "🎬 История" else "📷 История"))))
+    }
+
     fun sendFile(other: String, url: String, name: String, image: Boolean, caption: String) {
         post(other, mapOf("text" to caption, "url" to url, "fname" to name, "kind" to (if (image) "image" else "file")))
     }
