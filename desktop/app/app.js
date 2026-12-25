@@ -874,7 +874,7 @@ function openStory(uid) {
         try { await post({ text: txt, reply: { name: "История", text: s.video ? "🎬 История" : "📷 История" } }, chats.get(id)); note("Ответ отправлен", 2500); } catch (er) { note("Не удалось отправить: " + (er.code || er.message)); }
         go(i + 1);
       };
-      foot.append(inp, h("button", { class: "btn ghost", style: "font-size:22px;padding:6px 14px;color:" + (liked ? "#ff4d6d" : "#fff"), title: "Нравится", onclick: () => updateDoc(s.ref, { [`likes.${me.uid}`]: liked ? deleteField() : true }).then(() => { s.likes = liked ? s.likes.filter((x) => x !== me.uid) : [...s.likes, me.uid]; go(i); }).catch((e) => note("Не удалось: " + e.code)) }, liked ? "♥" : "♡"));
+      foot.append(inp, h("button", { class: "btn ghost", style: "font-size:22px;padding:6px 14px;color:" + (liked ? "#ff4d6d" : "#fff9"), title: "Нравится", onclick: () => updateDoc(s.ref, { [`likes.${me.uid}`]: liked ? deleteField() : true }).then(() => { s.likes = liked ? s.likes.filter((x) => x !== me.uid) : [...s.likes, me.uid]; go(i); }).catch((e) => note("Не удалось: " + e.code)) }, "♥"));
     }
   }
   go(i);

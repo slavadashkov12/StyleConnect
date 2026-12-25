@@ -1470,7 +1470,7 @@ class MainActivity : ComponentActivity() {
                 }) { Ico("send", 26.dp, Color.White) }
                 val liked = me.uid in s.likes
                 TextButton(onClick = { Stories.like(s, !liked) }) {
-                    Text(if (liked) "♥" else "♡", color = if (liked) Color(0xFFFF4D6D) else Color.White, fontSize = 30.sp)
+                    Text("♥", color = if (liked) Color(0xFFFF4D6D) else Color(0x99FFFFFF), fontSize = 30.sp)
                 }
             }
         }
