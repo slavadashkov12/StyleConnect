@@ -1318,8 +1318,8 @@ function groupInfo(box, c, media) {
         if (!confirm("Удалить " + (c.channel ? "канал" : "группу") + " «" + c.name + "» и всю переписку у всех? Это нельзя отменить.")) return;
         try {
           const ms2 = await getDocs(query(collection(db, "groups", c.id, "messages"), limit(500)));
-          const b = writeBatch(db); ms2.forEach((x) => b.delete(x.ref)); await b.commit();
-          await deleteDoc(doc(db, "groups", c.id)); closeInfo(); if (current === c.id) { current = null; $("app").classList.remove("inchat"); } chats.delete(c.id); renderList();
+          let mErr = ""; try { const b = writeBatch(db); ms2.forEach((x) => b.delete(x.ref)); await b.commit(); } catch (e) { mErr = " (сообщения: " + (e.code || e.message) + ")"; }
+          try { await deleteDoc(doc(db, "groups", c.id)); } catch (e) { return note("Не удалось удалить группу: " + (e.code || e.message) + mErr, 9000); } closeInfo(); if (current === c.id) { current = null; $("app").classList.remove("inchat"); } chats.delete(c.id); renderList();
         } catch (e) { note("Не удалось: " + (e.code || e.message)); }
       } }, c.channel ? "Удалить канал" : "Удалить группу"),
       h("div", { class: "mut", style: "margin-top:8px;font-size:13px" }, "Вы владелец. Чтобы просто выйти, передайте владение: ⋮ рядом с участником → «Передать владение»."))

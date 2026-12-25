@@ -303,7 +303,13 @@ object Repo {
         g.collection("messages").limit(500).get().addOnCompleteListener { t ->
             val batch = db.batch()
             t.result?.documents?.forEach { batch.delete(it.reference) }
-            batch.commit().addOnCompleteListener { g.delete().addOnFailureListener { fail(it) } }
+            batch.commit().addOnCompleteListener { bt ->
+                val be = bt.exception
+                g.delete().addOnFailureListener { e ->
+                    val code = (e as? com.google.firebase.firestore.FirebaseFirestoreException)?.code?.name ?: e.javaClass.simpleName
+                    info = "Не удалось удалить группу (" + code + ")" + (if (be != null) "; сообщения: " + be.localizedMessage else "")
+                }
+            }
         }
     }
 
