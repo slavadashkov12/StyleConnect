@@ -1250,6 +1250,9 @@ class MainActivity : ComponentActivity() {
                         SetRow("chat", "Настройки чатов", "Тема, размер текста") { page = "chat" }
                         SetRow("download", "Данные и память", "Кэш") { page = "data" }
                         SetRow("info", "О приложении", "Сборка № " + currentVersion()) { page = "about" }
+                        Text("Поддержать автора проекта", Modifier.fillMaxWidth().clickable {
+                            try { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://www.donationalerts.com/r/zyphera_styleconnect"))) } catch (_: Exception) { }
+                        }.padding(horizontal = 20.dp, vertical = 14.dp), color = Color(0xFF0A84FF), fontSize = 16.sp, fontWeight = FontWeight.Medium)
                         HorizontalDivider(Modifier.padding(vertical = 8.dp))
                         SetRow("logout", "Выйти", danger = true) {
                             tab = 0; open = null; profile = null; contacts = null; registered.clear(); Repo.signOut()

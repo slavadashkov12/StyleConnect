@@ -529,6 +529,7 @@ function settingsDialog(page = "privacy") {
     body.innerHTML = "";
     body.append(h("div", { class: "stabs" }, Object.entries(pages).map(([k, [t]]) => h("button", { class: k === page ? "on" : "", onclick: () => { page = k; render(); } }, t))));
     body.append(...pages[page][1]());
+    body.append(h("a", { href: "https://www.donationalerts.com/r/zyphera_styleconnect", target: "_blank", rel: "noopener", style: "display:block;margin-top:14px;color:#0a84ff;font-weight:500;text-decoration:none;cursor:pointer" }, "Поддержать автора проекта"));
   };
   render();
   modal("Настройки", body, [["Закрыть", closeModal, true]]);
