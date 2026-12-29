@@ -1911,6 +1911,10 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
+                if (Repo.canMore(other)) item(key = "load-more") {
+                    LaunchedEffect(Unit) { Repo.loadMore(other) }
+                    Box(Modifier.fillMaxWidth().padding(16.dp), Alignment.Center) { CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp) }
+                }
             }
             if (person?.group == true) {
                 val w = draft.substringAfterLast(' ').substringAfterLast('\n')

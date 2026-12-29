@@ -184,7 +184,7 @@ async function checkUpdate() {
 }
 
 function stopAll() {
-  stopStories();
+  stopStories(); if (bannedStop) bannedStop(); bannedStop = null; bannedIds = new Set();
   stops.forEach((f) => f()); stops = [];
   userStops.forEach((f) => f()); userStops.clear();
   chats.forEach((c) => c.pv && c.pv());
@@ -212,12 +212,25 @@ function contactDialog(uid) {
     const v = inp.value.trim(); closeModal(); setContact(uid, !v || v === u.realName ? "" : v).then(() => showInfo(uid));
   }, true]]);
 }
+const DEL_NAME = "Удалённый аккаунт";
+let bannedIds = new Set(), bannedStop = null;
+function watchBanned() {
+  if (bannedStop) bannedStop();
+  bannedStop = onSnapshot(collection(db, "banned"), (s) => {
+    const old = bannedIds; bannedIds = new Set(s.docs.map((d) => d.id));
+    new Set([...old, ...bannedIds]).forEach((uid) => {
+      if (uid === me.uid || !userStops.has(uid) || old.has(uid) === bannedIds.has(uid)) return;
+      userStops.get(uid)(); userStops.delete(uid); users.delete(uid); watchUser(uid);
+    });
+    renderList(); if (current) { renderHead(); renderMsgs(); }
+  }, () => {});
+}
 function watchUser(uid) {
   if (userStops.has(uid)) return;
   userStops.set(uid, onSnapshot(doc(db, "users", uid), (d) => {
     if (!d.exists()) return;
     const d0 = d.data();
-    users.set(uid, uid === me.uid ? d0 : { ...d0, realName: d0.name, name: contacts[uid] || d0.name, avatar: d0.hideAvatar ? "" : d0.avatar, birthday: d0.hideBirthday ? "" : d0.birthday });
+    users.set(uid, uid === me.uid ? d0 : bannedIds.has(uid) ? { ...d0, realName: DEL_NAME, name: DEL_NAME, handle: "", bio: "", avatar: "", birthday: "", seen: null } : { ...d0, realName: d0.name, name: contacts[uid] || d0.name, avatar: d0.hideAvatar ? "" : d0.avatar, birthday: d0.hideBirthday ? "" : d0.birthday });
     if (uid === me.uid) { me = { uid, ...d.data() }; renderMe(); chats.forEach(refreshPreview); if (current) renderMsgs(); }
     renderList(); renderHead(); renderBar();
   }, () => {}));
@@ -230,7 +243,7 @@ function renderMe() {
 
 /* ---------- запуск ---------- */
 function start() {
-  show("app"); renderMe(); watchUser(me.uid); watchCalls(); watchContacts(); watchStories();
+  show("app"); renderMe(); watchUser(me.uid); watchCalls(); watchContacts(); watchStories(); watchBanned();
   try { Notification.requestPermission(); } catch (e) {}
   stops.push(onSnapshot(query(collection(db, "chats"), where("members", "array-contains", me.uid)), (s) => {
     s.docs.forEach((d) => {

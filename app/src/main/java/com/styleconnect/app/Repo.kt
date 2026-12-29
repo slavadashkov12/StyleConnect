@@ -169,6 +169,7 @@ object Repo {
         step = Step.READY
         listenContacts(uid)
         Stories.start(uid)
+        listenBanned()
         watch(uid)
         registerPush()
         ownList = db.collection("users").document(uid).addSnapshotListener { d, _ ->
@@ -210,11 +211,7 @@ object Repo {
                     channel = g.getBoolean("ch") == true, owner = g.getString("owner").orEmpty(), rights = rights, perm = perm,
                     desc = g.getString("desc").orEmpty())
                 members.forEach { peek(it) }
-                if (!groupListeners.containsKey(gid))
-                    groupListeners[gid] = msgs(gid).orderBy("time").limitToLast(100)
-                        .addSnapshotListener(MetadataChanges.INCLUDE) { s, _ ->
-                            if (s != null) { raw[gid] = s.documents; decrypt(gid) }
-                        }
+                if (!groupListeners.containsKey(gid)) groupListeners[gid] = groupMsgListener(gid)
             }
         }
         chatList = db.collection("chats").whereArrayContains("members", uid).addSnapshotListener { snap, error ->
@@ -266,7 +263,7 @@ object Repo {
                 doc.getString("key").orEmpty(), false, doc.getString("bio").orEmpty(),
                 doc.getTimestamp("seen")?.toDate()?.time ?: 0L, emptyList(), if (doc.getBoolean("hideAvatar") == true) "" else doc.getString("avatar").orEmpty(), hid = doc.getBoolean("hideSeen") == true,
                 bday = if (doc.getBoolean("hideBirthday") == true) "" else doc.getString("birthday").orEmpty(),
-                hidFwd = doc.getBoolean("hideFwd") == true, real = doc.getString("name").orEmpty())
+                hidFwd = doc.getBoolean("hideFwd") == true, real = doc.getString("name").orEmpty()).let { clean(uid, it) }
         }
     }
 
@@ -390,17 +387,36 @@ object Repo {
                 (doc.get("blocked") as? List<*>).orEmpty().filterIsInstance<String>(),
                 if (doc.getBoolean("hideAvatar") == true) "" else doc.getString("avatar").orEmpty(), hid = doc.getBoolean("hideSeen") == true,
                 bday = if (doc.getBoolean("hideBirthday") == true) "" else doc.getString("birthday").orEmpty(),
-                hidFwd = doc.getBoolean("hideFwd") == true, real = doc.getString("name").orEmpty())
+                hidFwd = doc.getBoolean("hideFwd") == true, real = doc.getString("name").orEmpty()).let { clean(other, it) }
             decrypt(other)
         }
-        val list = db.collection("chats").document(chat).collection("messages").orderBy("time").limitToLast(100)
-            .addSnapshotListener(MetadataChanges.INCLUDE) { snap, _ ->
-                if (snap == null) return@addSnapshotListener
-                raw[other] = snap.documents
-                decrypt(other)
-                if (!snap.metadata.isFromCache) mark(other)
-            }
-        listeners[other] = listOf(profile, list)
+        listeners[other] = listOf(profile, chatMsgListener(other))
+    }
+
+    private val limits = HashMap<String, Int>()
+    private fun limitOf(id: String) = limits[id] ?: 100
+
+    private fun groupMsgListener(gid: String) = msgs(gid).orderBy("time").limitToLast(limitOf(gid))
+        .addSnapshotListener(MetadataChanges.INCLUDE) { s, _ ->
+            if (s != null) { raw[gid] = s.documents; decrypt(gid) }
+        }
+
+    private fun chatMsgListener(other: String) = db.collection("chats").document(chatId(other)).collection("messages")
+        .orderBy("time").limitToLast(limitOf(other))
+        .addSnapshotListener(MetadataChanges.INCLUDE) { snap, _ ->
+            if (snap == null) return@addSnapshotListener
+            raw[other] = snap.documents
+            decrypt(other)
+            if (!snap.metadata.isFromCache) mark(other)
+        }
+
+    /** True when the loaded window is full, so older messages probably exist. */
+    fun canMore(id: String) = (raw[id]?.size ?: 0) >= limitOf(id)
+
+    fun loadMore(id: String) {
+        limits[id] = limitOf(id) + 100
+        if (isGroup(id)) { groupListeners.remove(id)?.remove(); groupListeners[id] = groupMsgListener(id) }
+        else { val ls = listeners[id] ?: return; ls.getOrNull(1)?.remove(); listeners[id] = listOf(ls[0], chatMsgListener(id)) }
     }
 
     private fun key(other: String): SecretKeySpec? {
@@ -480,7 +496,26 @@ object Repo {
     private var contactsReg: ListenerRegistration? = null
 
     private fun contactsDoc(uid: String) = db.collection("users").document(uid).collection("private").document("contacts")
-    private fun shown(uid: String, real: String) = contacts[uid]?.takeIf { it.isNotBlank() } ?: real
+    @Volatile var banned: Set<String> = emptySet()
+    private const val DELETED = "Удалённый аккаунт"
+    private fun shown(uid: String, real: String) = if (uid in banned) DELETED else contacts[uid]?.takeIf { it.isNotBlank() } ?: real
+    private fun clean(uid: String, p: Person) =
+        if (uid in banned) p.copy(name = DELETED, real = DELETED, handle = "", bio = "", avatar = "", bday = "", seen = 0L, hid = true) else p
+
+    private var bannedReg: ListenerRegistration? = null
+    private fun listenBanned() {
+        bannedReg?.remove()
+        bannedReg = db.collection("banned").addSnapshotListener { s, _ ->
+            if (s == null) return@addSnapshotListener
+            val old = banned
+            banned = s.documents.map { it.id }.toSet()
+            val self = me?.uid
+            people.entries.toList().forEach { (k, p) -> if (!p.group && k != self && k in banned) people[k] = clean(k, p) }
+            names.entries.toList().forEach { (k, p) -> if (k != self && k in banned) names[k] = clean(k, p) }
+            // unbanned: re-read the profile
+            (old - banned).forEach { u -> peekListeners.remove(u)?.remove(); names.remove(u); peek(u) }
+        }
+    }
 
     private fun listenContacts(uid: String) {
         contactsReg?.remove()
